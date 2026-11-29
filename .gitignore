@@ -1,0 +1,4 @@
+node_modules/
+.crew/worktrees/
+*.log
+.DS_Store
