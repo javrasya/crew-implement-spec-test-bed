@@ -249,13 +249,23 @@ export class EventStore {
     return toRsvpView(rsvp)
   }
 
+  #renumberWaitlist(event: EventRecord, startIndex = 0): void {
+    for (let i = startIndex; i < event.waitlist.length; i += 1) {
+      const entry = event.rsvps.get(event.waitlist[i])
+      if (entry?.status === 'waitlisted') {
+        entry.position = i + 1
+      }
+    }
+    event.waitlistCount = event.waitlist.length
+  }
+
   cancelRsvp(eventId: string, rsvpId: string, nowMs: number): void {
     const event = this.#events.get(eventId)
     if (!event) {
       throw new HttpError(404, 'not_found', `Event not found: ${eventId}`)
     }
     const rsvp = event.rsvps.get(rsvpId)
-    if (rsvp?.status !== 'confirmed') {
+    if (!rsvp) {
       throw new HttpError(404, 'not_found', `RSVP not found: ${rsvpId}`)
     }
     if (nowMs >= event.startsAtMs) {
@@ -264,6 +274,32 @@ export class EventStore {
 
     event.rsvps.delete(rsvpId)
     event.activeEmails.delete(rsvp.email)
+
+    if (rsvp.status === 'waitlisted') {
+      const waitlistIndex = event.waitlist.indexOf(rsvpId)
+      if (waitlistIndex !== -1) {
+        event.waitlist.splice(waitlistIndex, 1)
+        this.#renumberWaitlist(event, waitlistIndex)
+      }
+      return
+    }
+
+    const promotedId = event.waitlist.shift()
+    if (promotedId !== undefined) {
+      const promoted = event.rsvps.get(promotedId)
+      if (promoted) {
+        event.rsvps.set(promotedId, {
+          id: promoted.id,
+          eventId: promoted.eventId,
+          name: promoted.name,
+          email: promoted.email,
+          status: 'confirmed',
+        })
+      }
+      this.#renumberWaitlist(event)
+      return
+    }
+
     event.confirmedCount -= 1
   }
 }

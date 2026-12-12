@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { EventView } from '../src/events.ts'
 import type { ApiErrorBody } from '../src/http.ts'
-import type { RsvpView, WaitlistedRsvpView } from '../src/rsvps.ts'
+import type { EventRsvpsView, RsvpView, WaitlistedRsvpView } from '../src/rsvps.ts'
 import { createClock, requestJson, requestRaw, startTestServer } from './helpers.ts'
 
 const FIXED_NOW = '2026-01-01T12:00:00.000Z'
@@ -724,17 +724,6 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, 
     email: 'alice@example.com',
   })
   assert.equal(rsvpA.status, 201)
-  const waitlisted = await requestJson<RsvpView>(
-    server.baseUrl,
-    'POST',
-    `/events/${eventA.id}/rsvps`,
-    {
-      name: 'Bob',
-      email: 'bob@example.com',
-    },
-  )
-  assert.equal(waitlisted.status, 201)
-  assert.equal(waitlisted.body.status, 'waitlisted')
 
   const notFoundPaths = [
     `/events/nonexistent-event/rsvps/${rsvpA.body.id}`,
@@ -742,7 +731,6 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, 
     `/events/${eventA.id}/rsvps/nonexistent-rsvp`,
     `/events/${eventA.id}/rsvps/%E0%A4%A`,
     `/events/${eventB.id}/rsvps/${rsvpA.body.id}`,
-    `/events/${eventA.id}/rsvps/${waitlisted.body.id}`,
   ]
 
   for (const path of notFoundPaths) {
@@ -760,7 +748,7 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, 
   assert.equal(eventAAfterMismatched.status, 200)
   assert.equal(eventAAfterMismatched.body.confirmedCount, 1)
   assert.equal(eventAAfterMismatched.body.spotsLeft, 0)
-  assert.equal(eventAAfterMismatched.body.waitlistCount, 1)
+  assert.equal(eventAAfterMismatched.body.waitlistCount, 0)
 
   const firstCancel = await requestJson(
     server.baseUrl,
@@ -836,4 +824,396 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 409 conflict when now() is at or 
   assert.equal(eventAfter.status, 200)
   assert.equal(eventAfter.body.confirmedCount, 1)
   assert.equal(eventAfter.body.spotsLeft, 1)
+})
+
+test('DELETE /events/:id/rsvps/:rsvpId promotes position 1 waitlisted RSVP and shifts remaining positions when cancelling a confirmed RSVP', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  const event = await createEvent(server.baseUrl, { capacity: 2 })
+
+  const alice = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${event.id}/rsvps`, {
+    name: 'Alice',
+    email: 'alice@example.com',
+  })
+  const bob = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${event.id}/rsvps`, {
+    name: 'Bob',
+    email: 'bob@example.com',
+  })
+  const carol = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Carol', email: 'carol@example.com' },
+  )
+  const dan = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Dan', email: 'dan@example.com' },
+  )
+  const eve = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Eve', email: 'eve@example.com' },
+  )
+
+  assert.equal(carol.body.position, 1)
+  assert.equal(dan.body.position, 2)
+  assert.equal(eve.body.position, 3)
+
+  const cancelAlice = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${alice.body.id}`,
+  )
+  assert.equal(cancelAlice.status, 204)
+  assert.equal(cancelAlice.raw, '')
+
+  const eventAfter = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(eventAfter.status, 200)
+  assert.equal(eventAfter.body.confirmedCount, 2)
+  assert.equal(eventAfter.body.spotsLeft, 0)
+  assert.equal(eventAfter.body.waitlistCount, 2)
+
+  const listAfter = await requestJson<EventRsvpsView>(
+    server.baseUrl,
+    'GET',
+    `/events/${event.id}/rsvps`,
+  )
+  assert.equal(listAfter.status, 200)
+  assert.deepEqual(listAfter.body, {
+    confirmed: [
+      {
+        id: bob.body.id,
+        eventId: event.id,
+        name: 'Bob',
+        email: 'bob@example.com',
+        status: 'confirmed',
+      },
+      {
+        id: carol.body.id,
+        eventId: event.id,
+        name: 'Carol',
+        email: 'carol@example.com',
+        status: 'confirmed',
+      },
+    ],
+    waitlist: [
+      {
+        id: dan.body.id,
+        eventId: event.id,
+        name: 'Dan',
+        email: 'dan@example.com',
+        status: 'waitlisted',
+        position: 1,
+      },
+      {
+        id: eve.body.id,
+        eventId: event.id,
+        name: 'Eve',
+        email: 'eve@example.com',
+        status: 'waitlisted',
+        position: 2,
+      },
+    ],
+  })
+  assert.equal('position' in listAfter.body.confirmed[1], false)
+})
+
+test('DELETE /events/:id/rsvps/:rsvpId promotes waitlisted RSVPs in FIFO order and decrements confirmedCount once waitlist empties', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  const event = await createEvent(server.baseUrl, { capacity: 1 })
+
+  const alice = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${event.id}/rsvps`, {
+    name: 'Alice',
+    email: 'alice@example.com',
+  })
+  const bob = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Bob', email: 'bob@example.com' },
+  )
+  const carol = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Carol', email: 'carol@example.com' },
+  )
+
+  const cancelAlice = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${alice.body.id}`,
+  )
+  assert.equal(cancelAlice.status, 204)
+
+  const afterFirst = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(afterFirst.body.confirmedCount, 1)
+  assert.equal(afterFirst.body.spotsLeft, 0)
+  assert.equal(afterFirst.body.waitlistCount, 1)
+
+  const listAfterFirst = await requestJson<EventRsvpsView>(
+    server.baseUrl,
+    'GET',
+    `/events/${event.id}/rsvps`,
+  )
+  assert.deepEqual(listAfterFirst.body, {
+    confirmed: [
+      {
+        id: bob.body.id,
+        eventId: event.id,
+        name: 'Bob',
+        email: 'bob@example.com',
+        status: 'confirmed',
+      },
+    ],
+    waitlist: [
+      {
+        id: carol.body.id,
+        eventId: event.id,
+        name: 'Carol',
+        email: 'carol@example.com',
+        status: 'waitlisted',
+        position: 1,
+      },
+    ],
+  })
+
+  const cancelBob = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${bob.body.id}`,
+  )
+  assert.equal(cancelBob.status, 204)
+
+  const afterSecond = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(afterSecond.body.confirmedCount, 1)
+  assert.equal(afterSecond.body.spotsLeft, 0)
+  assert.equal(afterSecond.body.waitlistCount, 0)
+
+  const listAfterSecond = await requestJson<EventRsvpsView>(
+    server.baseUrl,
+    'GET',
+    `/events/${event.id}/rsvps`,
+  )
+  assert.deepEqual(listAfterSecond.body, {
+    confirmed: [
+      {
+        id: carol.body.id,
+        eventId: event.id,
+        name: 'Carol',
+        email: 'carol@example.com',
+        status: 'confirmed',
+      },
+    ],
+    waitlist: [],
+  })
+
+  const cancelCarol = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${carol.body.id}`,
+  )
+  assert.equal(cancelCarol.status, 204)
+
+  const afterThird = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(afterThird.body.confirmedCount, 0)
+  assert.equal(afterThird.body.spotsLeft, 1)
+  assert.equal(afterThird.body.waitlistCount, 0)
+
+  const listAfterThird = await requestJson<EventRsvpsView>(
+    server.baseUrl,
+    'GET',
+    `/events/${event.id}/rsvps`,
+  )
+  assert.deepEqual(listAfterThird.body, { confirmed: [], waitlist: [] })
+})
+
+test('DELETE /events/:id/rsvps/:rsvpId cancels a waitlisted RSVP, re-numbers later entries, keeps confirmed counts unchanged, and frees the email', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  const event = await createEvent(server.baseUrl, { capacity: 1 })
+
+  const alice = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${event.id}/rsvps`, {
+    name: 'Alice',
+    email: 'alice@example.com',
+  })
+  const bob = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Bob', email: 'bob@example.com' },
+  )
+  const carol = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Carol', email: 'carol@example.com' },
+  )
+  const dan = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Dan', email: 'dan@example.com' },
+  )
+
+  const cancelCarol = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${carol.body.id}`,
+  )
+  assert.equal(cancelCarol.status, 204)
+  assert.equal(cancelCarol.raw, '')
+  assert.equal(cancelCarol.body, undefined)
+
+  const repeatCancelCarol = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${carol.body.id}`,
+  )
+  assert.equal(repeatCancelCarol.status, 404)
+  assert.equal(repeatCancelCarol.body.error.code, 'not_found')
+
+  const eventAfterMiddle = await requestJson<EventView>(
+    server.baseUrl,
+    'GET',
+    `/events/${event.id}`,
+  )
+  assert.equal(eventAfterMiddle.body.confirmedCount, 1)
+  assert.equal(eventAfterMiddle.body.spotsLeft, 0)
+  assert.equal(eventAfterMiddle.body.waitlistCount, 2)
+
+  const listAfterMiddle = await requestJson<EventRsvpsView>(
+    server.baseUrl,
+    'GET',
+    `/events/${event.id}/rsvps`,
+  )
+  assert.deepEqual(listAfterMiddle.body, {
+    confirmed: [
+      {
+        id: alice.body.id,
+        eventId: event.id,
+        name: 'Alice',
+        email: 'alice@example.com',
+        status: 'confirmed',
+      },
+    ],
+    waitlist: [
+      {
+        id: bob.body.id,
+        eventId: event.id,
+        name: 'Bob',
+        email: 'bob@example.com',
+        status: 'waitlisted',
+        position: 1,
+      },
+      {
+        id: dan.body.id,
+        eventId: event.id,
+        name: 'Dan',
+        email: 'dan@example.com',
+        status: 'waitlisted',
+        position: 2,
+      },
+    ],
+  })
+
+  const carolReRsvp = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Carol Returned', email: 'CAROL@EXAMPLE.COM' },
+  )
+  assert.equal(carolReRsvp.status, 201)
+  assert.notEqual(carolReRsvp.body.id, carol.body.id)
+  assert.deepEqual(carolReRsvp.body, {
+    id: carolReRsvp.body.id,
+    eventId: event.id,
+    name: 'Carol Returned',
+    email: 'carol@example.com',
+    status: 'waitlisted',
+    position: 3,
+  })
+
+  const cancelBob = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${bob.body.id}`,
+  )
+  assert.equal(cancelBob.status, 204)
+
+  const eventAfterFront = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(eventAfterFront.body.confirmedCount, 1)
+  assert.equal(eventAfterFront.body.spotsLeft, 0)
+  assert.equal(eventAfterFront.body.waitlistCount, 2)
+
+  const listAfterFront = await requestJson<EventRsvpsView>(
+    server.baseUrl,
+    'GET',
+    `/events/${event.id}/rsvps`,
+  )
+  assert.deepEqual(listAfterFront.body.waitlist, [
+    {
+      id: dan.body.id,
+      eventId: event.id,
+      name: 'Dan',
+      email: 'dan@example.com',
+      status: 'waitlisted',
+      position: 1,
+    },
+    {
+      id: carolReRsvp.body.id,
+      eventId: event.id,
+      name: 'Carol Returned',
+      email: 'carol@example.com',
+      status: 'waitlisted',
+      position: 2,
+    },
+  ])
+})
+
+test('DELETE /events/:id/rsvps/:rsvpId returns 409 conflict when cancelling a waitlisted RSVP at or after event.startsAt', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  const event = await createEvent(server.baseUrl, {
+    capacity: 1,
+    startsAt: '2026-05-01T12:00:00Z',
+  })
+
+  await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${event.id}/rsvps`, {
+    name: 'Alice',
+    email: 'alice@example.com',
+  })
+  const bob = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Bob', email: 'bob@example.com' },
+  )
+
+  clock.set('2026-05-01T12:00:00Z')
+  const cancelAtStart = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${bob.body.id}`,
+  )
+  assert.equal(cancelAtStart.status, 409)
+  assert.equal(cancelAtStart.body.error.code, 'conflict')
+  assert.equal(cancelAtStart.body.error.field, undefined)
+
+  const eventAfter = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(eventAfter.body.confirmedCount, 1)
+  assert.equal(eventAfter.body.waitlistCount, 1)
+  assert.equal(eventAfter.body.spotsLeft, 0)
 })
