@@ -8,7 +8,6 @@ import {
   sendJson,
   sendNoContent,
 } from './http.ts'
-import { validateCreateRsvpInput } from './rsvps.ts'
 
 export interface CreateServerOptions {
   /** Clock function returning epoch milliseconds; defaults to Date.now. */
@@ -34,6 +33,14 @@ export function createServer(options: CreateServerOptions = {}): Server {
       }
     })
   })
+}
+
+function decodePathId(rawSegment: string, resource: 'Event' | 'RSVP'): string {
+  try {
+    return decodeURIComponent(rawSegment)
+  } catch {
+    throw new HttpError(404, 'not_found', `${resource} not found: ${rawSegment}`)
+  }
 }
 
 async function handleRequest(
@@ -62,17 +69,8 @@ async function handleRequest(
       const rsvpMatch = /^\/events\/([^/]+)\/rsvps$/.exec(url.pathname)
       if (rsvpMatch) {
         const body = await readJsonObject(req)
-        let eventId: string
-        try {
-          eventId = decodeURIComponent(rsvpMatch[1])
-        } catch {
-          throw new HttpError(404, 'not_found', `Event not found: ${rsvpMatch[1]}`)
-        }
-        if (!ctx.events.has(eventId)) {
-          throw new HttpError(404, 'not_found', `Event not found: ${eventId}`)
-        }
-        const input = validateCreateRsvpInput(body)
-        const rsvp = ctx.events.createRsvp(eventId, input, ctx.now())
+        const eventId = decodePathId(rsvpMatch[1], 'Event')
+        const rsvp = ctx.events.createRsvp(eventId, body, ctx.now())
         sendJson(res, 201, rsvp)
         return
       }
@@ -81,14 +79,8 @@ async function handleRequest(
     if (method === 'DELETE') {
       const cancelRsvpMatch = /^\/events\/([^/]+)\/rsvps\/([^/]+)$/.exec(url.pathname)
       if (cancelRsvpMatch) {
-        let eventId: string
-        let rsvpId: string
-        try {
-          eventId = decodeURIComponent(cancelRsvpMatch[1])
-          rsvpId = decodeURIComponent(cancelRsvpMatch[2])
-        } catch {
-          throw new HttpError(404, 'not_found', `RSVP not found: ${cancelRsvpMatch[2]}`)
-        }
+        const eventId = decodePathId(cancelRsvpMatch[1], 'Event')
+        const rsvpId = decodePathId(cancelRsvpMatch[2], 'RSVP')
         ctx.events.cancelRsvp(eventId, rsvpId, ctx.now())
         sendNoContent(res)
         return
@@ -98,33 +90,15 @@ async function handleRequest(
     if (method === 'GET') {
       const rsvpsMatch = /^\/events\/([^/]+)\/rsvps$/.exec(url.pathname)
       if (rsvpsMatch) {
-        let eventId: string
-        try {
-          eventId = decodeURIComponent(rsvpsMatch[1])
-        } catch {
-          throw new HttpError(404, 'not_found', `Event not found: ${rsvpsMatch[1]}`)
-        }
-        const rsvps = ctx.events.listRsvps(eventId)
-        if (!rsvps) {
-          throw new HttpError(404, 'not_found', `Event not found: ${eventId}`)
-        }
-        sendJson(res, 200, rsvps)
+        const eventId = decodePathId(rsvpsMatch[1], 'Event')
+        sendJson(res, 200, ctx.events.listRsvps(eventId))
         return
       }
 
       const eventMatch = /^\/events\/([^/]+)$/.exec(url.pathname)
       if (eventMatch) {
-        let id: string
-        try {
-          id = decodeURIComponent(eventMatch[1])
-        } catch {
-          throw new HttpError(404, 'not_found', `Event not found: ${eventMatch[1]}`)
-        }
-        const event = ctx.events.get(id)
-        if (!event) {
-          throw new HttpError(404, 'not_found', `Event not found: ${id}`)
-        }
-        sendJson(res, 200, event)
+        const eventId = decodePathId(eventMatch[1], 'Event')
+        sendJson(res, 200, ctx.events.get(eventId))
         return
       }
     }

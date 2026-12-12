@@ -3,26 +3,17 @@ import test from 'node:test'
 import type { EventView } from '../src/events.ts'
 import type { ApiErrorBody } from '../src/http.ts'
 import type { EventRsvpsView, RsvpView, WaitlistedRsvpView } from '../src/rsvps.ts'
-import { createClock, requestJson, requestRaw, startTestServer } from './helpers.ts'
-
-const FIXED_NOW = '2026-01-01T12:00:00.000Z'
-const FUTURE_STARTS_AT = '2026-05-01T12:00:00Z'
-
-async function createEvent(
-  baseUrl: string,
-  overrides: Partial<{ title: string; capacity: number; startsAt: string }> = {},
-): Promise<EventView> {
-  const res = await requestJson<EventView>(baseUrl, 'POST', '/events', {
-    title: overrides.title ?? 'Design Review',
-    capacity: overrides.capacity ?? 10,
-    startsAt: overrides.startsAt ?? FUTURE_STARTS_AT,
-  })
-  assert.equal(res.status, 201)
-  return res.body
-}
+import {
+  DEFAULT_NOW,
+  createClock,
+  createEvent,
+  requestJson,
+  requestRaw,
+  startTestServer,
+} from './helpers.ts'
 
 test('POST /events/:id/rsvps creates a confirmed RSVP with trimmed name and normalized email', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -46,7 +37,7 @@ test('POST /events/:id/rsvps creates a confirmed RSVP with trimmed name and norm
 })
 
 test('POST /events/:id/rsvps accepts valid emails with punycoded final labels', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -68,7 +59,7 @@ test('POST /events/:id/rsvps accepts valid emails with punycoded final labels', 
 })
 
 test('POST /events/:id/rsvps accepts name boundary lengths of 1 and 80 characters', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -92,7 +83,7 @@ test('POST /events/:id/rsvps accepts name boundary lengths of 1 and 80 character
 })
 
 test('GET /events/:id updates confirmedCount and spotsLeft after each confirmed RSVP', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -124,7 +115,7 @@ test('GET /events/:id updates confirmedCount and spotsLeft after each confirmed 
 })
 
 test('POST /events/:id/rsvps rejects invalid names with 400 validation_failed', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -156,7 +147,7 @@ test('POST /events/:id/rsvps rejects invalid names with 400 validation_failed', 
 })
 
 test('POST /events/:id/rsvps rejects missing, non-string, or malformed emails with 400 validation_failed', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -197,7 +188,7 @@ test('POST /events/:id/rsvps rejects missing, non-string, or malformed emails wi
 })
 
 test('POST /events/:id/rsvps rejects empty, malformed, and non-object JSON bodies with 400 invalid_json', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -220,7 +211,7 @@ test('POST /events/:id/rsvps rejects empty, malformed, and non-object JSON bodie
 })
 
 test('POST /events/:id/rsvps returns 404 not_found when the event does not exist', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -233,10 +224,31 @@ test('POST /events/:id/rsvps returns 404 not_found when the event does not exist
     assert.equal(res.body.error.code, 'not_found')
     assert.equal(res.body.error.field, undefined)
   }
+
+  const invalidPayloadOnMissingEvent = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'POST',
+    '/events/nonexistent-id/rsvps',
+    { name: '', email: 'not-an-email' },
+  )
+  assert.equal(invalidPayloadOnMissingEvent.status, 404)
+  assert.equal(invalidPayloadOnMissingEvent.body.error.code, 'not_found')
+  assert.equal(invalidPayloadOnMissingEvent.body.error.field, undefined)
+
+  const invalidJsonOnMissingEvent = await requestRaw<ApiErrorBody>(
+    server.baseUrl,
+    'POST',
+    '/events/nonexistent-id/rsvps',
+    '{bad',
+    { 'content-type': 'application/json' },
+  )
+  assert.equal(invalidJsonOnMissingEvent.status, 400)
+  assert.equal(invalidJsonOnMissingEvent.body.error.code, 'invalid_json')
+  assert.equal(invalidJsonOnMissingEvent.body.error.field, undefined)
 })
 
 test('POST /events/:id/rsvps rejects duplicate email case-insensitively on same event but allows it on another event', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -289,7 +301,7 @@ test('POST /events/:id/rsvps rejects duplicate email case-insensitively on same 
 })
 
 test('POST /events/:id/rsvps returns 409 conflict when now() is at or after event.startsAt', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -346,7 +358,7 @@ test('POST /events/:id/rsvps returns 409 conflict when now() is at or after even
 })
 
 test('POST /events/:id/rsvps places overflow RSVPs on FIFO waitlist with 1-based positions and updates GET /events/:id', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -429,7 +441,7 @@ test('POST /events/:id/rsvps places overflow RSVPs on FIFO waitlist with 1-based
 })
 
 test('POST /events/:id/rsvps rejects duplicate emails across confirmed and waitlisted RSVPs on a full event', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -510,7 +522,7 @@ test('POST /events/:id/rsvps rejects duplicate emails across confirmed and waitl
 })
 
 test('POST /events/:id/rsvps enforces validation, invalid JSON, unknown event, and already-started rules when event is full', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -608,7 +620,7 @@ test('POST /events/:id/rsvps enforces validation, invalid JSON, unknown event, a
 })
 
 test('DELETE /events/:id/rsvps/:rsvpId cancels a confirmed RSVP, returns 204 with empty body, and updates event counts', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -666,7 +678,7 @@ test('DELETE /events/:id/rsvps/:rsvpId cancels a confirmed RSVP, returns 204 wit
 })
 
 test('DELETE /events/:id/rsvps/:rsvpId allows the cancelled email to RSVP again and frees capacity', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -712,7 +724,7 @@ test('DELETE /events/:id/rsvps/:rsvpId allows the cancelled email to RSVP again 
 })
 
 test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, unknown RSVP, mismatched event, and already-cancelled RSVP', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -725,18 +737,34 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, 
   })
   assert.equal(rsvpA.status, 201)
 
-  const notFoundPaths = [
-    `/events/nonexistent-event/rsvps/${rsvpA.body.id}`,
-    `/events/%E0%A4%A/rsvps/${rsvpA.body.id}`,
-    `/events/${eventA.id}/rsvps/nonexistent-rsvp`,
-    `/events/${eventA.id}/rsvps/%E0%A4%A`,
-    `/events/${eventB.id}/rsvps/${rsvpA.body.id}`,
+  const notFoundCases = [
+    {
+      path: `/events/nonexistent-event/rsvps/${rsvpA.body.id}`,
+      expectedMessage: 'Event not found: nonexistent-event',
+    },
+    {
+      path: `/events/%E0%A4%A/rsvps/${rsvpA.body.id}`,
+      expectedMessage: 'Event not found: %E0%A4%A',
+    },
+    {
+      path: `/events/${eventA.id}/rsvps/nonexistent-rsvp`,
+      expectedMessage: 'RSVP not found: nonexistent-rsvp',
+    },
+    {
+      path: `/events/${eventA.id}/rsvps/%E0%A4%A`,
+      expectedMessage: 'RSVP not found: %E0%A4%A',
+    },
+    {
+      path: `/events/${eventB.id}/rsvps/${rsvpA.body.id}`,
+      expectedMessage: `RSVP not found: ${rsvpA.body.id}`,
+    },
   ]
 
-  for (const path of notFoundPaths) {
+  for (const { path, expectedMessage } of notFoundCases) {
     const res = await requestJson<ApiErrorBody>(server.baseUrl, 'DELETE', path)
     assert.equal(res.status, 404, `Expected 404 for ${path}`)
     assert.equal(res.body.error.code, 'not_found')
+    assert.equal(res.body.error.message, expectedMessage)
     assert.equal(res.body.error.field, undefined)
   }
 
@@ -769,7 +797,7 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, 
 })
 
 test('DELETE /events/:id/rsvps/:rsvpId returns 409 conflict when now() is at or after event.startsAt and leaves the RSVP intact', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -827,7 +855,7 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 409 conflict when now() is at or 
 })
 
 test('DELETE /events/:id/rsvps/:rsvpId promotes position 1 waitlisted RSVP and shifts remaining positions when cancelling a confirmed RSVP', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -924,7 +952,7 @@ test('DELETE /events/:id/rsvps/:rsvpId promotes position 1 waitlisted RSVP and s
 })
 
 test('DELETE /events/:id/rsvps/:rsvpId promotes waitlisted RSVPs in FIFO order and decrements confirmedCount once waitlist empties', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -1037,7 +1065,7 @@ test('DELETE /events/:id/rsvps/:rsvpId promotes waitlisted RSVPs in FIFO order a
 })
 
 test('DELETE /events/:id/rsvps/:rsvpId cancels a waitlisted RSVP, re-numbers later entries, keeps confirmed counts unchanged, and frees the email', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
@@ -1182,7 +1210,7 @@ test('DELETE /events/:id/rsvps/:rsvpId cancels a waitlisted RSVP, re-numbers lat
 })
 
 test('DELETE /events/:id/rsvps/:rsvpId returns 409 conflict when cancelling a waitlisted RSVP at or after event.startsAt', async (t) => {
-  const clock = createClock(FIXED_NOW)
+  const clock = createClock(DEFAULT_NOW)
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 

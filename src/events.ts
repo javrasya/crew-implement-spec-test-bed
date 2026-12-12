@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { HttpError } from './http.ts'
 import {
+  type ConfirmedRsvpRecord,
   type ConfirmedRsvpView,
-  type CreateRsvpInput,
   type EventRsvpsView,
   type RsvpRecord,
   type RsvpView,
+  type WaitlistedRsvpRecord,
   type WaitlistedRsvpView,
   toRsvpView,
+  validateCreateRsvpInput,
 } from './rsvps.ts'
 
 export interface EventRecord {
@@ -17,7 +19,6 @@ export interface EventRecord {
   startsAt: string
   startsAtMs: number
   confirmedCount: number
-  waitlistCount: number
   waitlist: string[]
   rsvps: Map<string, RsvpRecord>
   activeEmails: Set<string>
@@ -41,7 +42,7 @@ export interface CreateEventInput {
 }
 
 const ISO_TIMESTAMP_RE =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):(\d{2}))$/
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|([+-])(\d{2}):(\d{2}))$/
 
 function parseStrictIsoTimestamp(value: string): number | null {
   const match = ISO_TIMESTAMP_RE.exec(value)
@@ -55,11 +56,18 @@ function parseStrictIsoTimestamp(value: string): number | null {
   const hour = Number(match[4])
   const minute = Number(match[5])
   const second = match[6] === undefined ? 0 : Number(match[6])
+  const fraction = match[7]
 
   if (month < 1 || month > 12 || day < 1 || day > 31) {
     return null
   }
-  if (hour > 23 || minute > 59 || second > 59) {
+  if (hour > 24 || minute > 59 || second > 59) {
+    return null
+  }
+  if (
+    hour === 24 &&
+    (minute !== 0 || second !== 0 || (fraction !== undefined && !/^0+$/.test(fraction)))
+  ) {
     return null
   }
 
@@ -74,9 +82,9 @@ function parseStrictIsoTimestamp(value: string): number | null {
     return null
   }
 
-  if (match[7] !== 'Z') {
-    const offsetHour = Number(match[9])
-    const offsetMinute = Number(match[10])
+  if (match[8] !== 'Z') {
+    const offsetHour = Number(match[10])
+    const offsetMinute = Number(match[11])
     if (offsetHour > 23 || offsetMinute > 59) {
       return null
     }
@@ -153,13 +161,21 @@ export function toEventView(event: EventRecord): EventView {
     capacity: event.capacity,
     startsAt: event.startsAt,
     confirmedCount: event.confirmedCount,
-    waitlistCount: event.waitlistCount,
+    waitlistCount: event.waitlist.length,
     spotsLeft: Math.max(0, event.capacity - event.confirmedCount),
   }
 }
 
 export class EventStore {
   readonly #events = new Map<string, EventRecord>()
+
+  #getEventOrThrow(id: string): EventRecord {
+    const event = this.#events.get(id)
+    if (!event) {
+      throw new HttpError(404, 'not_found', `Event not found: ${id}`)
+    }
+    return event
+  }
 
   create(input: CreateEventInput): EventView {
     const record: EventRecord = {
@@ -169,7 +185,6 @@ export class EventStore {
       startsAt: input.startsAt,
       startsAtMs: input.startsAtMs,
       confirmedCount: 0,
-      waitlistCount: 0,
       waitlist: [],
       rsvps: new Map(),
       activeEmails: new Set(),
@@ -178,92 +193,70 @@ export class EventStore {
     return toEventView(record)
   }
 
-  has(id: string): boolean {
-    return this.#events.has(id)
+  get(id: string): EventView {
+    return toEventView(this.#getEventOrThrow(id))
   }
 
-  get(id: string): EventView | undefined {
-    const record = this.#events.get(id)
-    return record ? toEventView(record) : undefined
-  }
-
-  listRsvps(eventId: string): EventRsvpsView | undefined {
-    const event = this.#events.get(eventId)
-    if (!event) {
-      return undefined
-    }
-
+  listRsvps(eventId: string): EventRsvpsView {
+    const event = this.#getEventOrThrow(eventId)
     const confirmed: ConfirmedRsvpView[] = []
-    const waitlist: WaitlistedRsvpView[] = []
 
     for (const rsvp of event.rsvps.values()) {
       if (rsvp.status === 'confirmed') {
-        confirmed.push({ ...rsvp })
-      } else {
-        waitlist.push({ ...rsvp })
+        confirmed.push(toRsvpView(rsvp))
       }
     }
 
-    waitlist.sort((a, b) => a.position - b.position)
+    const waitlist: WaitlistedRsvpView[] = []
+    for (const [index, rsvpId] of event.waitlist.entries()) {
+      const rsvp = event.rsvps.get(rsvpId)
+      if (rsvp?.status === 'waitlisted') {
+        waitlist.push(toRsvpView(rsvp, index + 1))
+      }
+    }
 
     return { confirmed, waitlist }
   }
 
-  createRsvp(eventId: string, input: CreateRsvpInput, nowMs: number): RsvpView {
-    const event = this.#events.get(eventId)
-    if (!event) {
-      throw new HttpError(404, 'not_found', `Event not found: ${eventId}`)
-    }
+  createRsvp(eventId: string, body: Record<string, unknown>, nowMs: number): RsvpView {
+    const event = this.#getEventOrThrow(eventId)
+    const input = validateCreateRsvpInput(body)
     if (nowMs >= event.startsAtMs) {
       throw new HttpError(409, 'conflict', 'Event has already started')
     }
     if (event.activeEmails.has(input.email)) {
       throw new HttpError(409, 'conflict', 'Email already has an active RSVP for this event')
     }
-    const rsvp: RsvpRecord =
-      event.confirmedCount < event.capacity
-        ? {
-            id: randomUUID(),
-            eventId,
-            name: input.name,
-            email: input.email,
-            status: 'confirmed',
-          }
-        : {
-            id: randomUUID(),
-            eventId,
-            name: input.name,
-            email: input.email,
-            status: 'waitlisted',
-            position: event.waitlist.length + 1,
-          }
 
+    if (event.confirmedCount < event.capacity) {
+      const rsvp: ConfirmedRsvpRecord = {
+        id: randomUUID(),
+        eventId,
+        name: input.name,
+        email: input.email,
+        status: 'confirmed',
+      }
+      event.rsvps.set(rsvp.id, rsvp)
+      event.activeEmails.add(rsvp.email)
+      event.confirmedCount += 1
+      return toRsvpView(rsvp)
+    }
+
+    const rsvp: WaitlistedRsvpRecord = {
+      id: randomUUID(),
+      eventId,
+      name: input.name,
+      email: input.email,
+      status: 'waitlisted',
+    }
     event.rsvps.set(rsvp.id, rsvp)
     event.activeEmails.add(rsvp.email)
-    if (rsvp.status === 'confirmed') {
-      event.confirmedCount += 1
-    } else {
-      event.waitlist.push(rsvp.id)
-      event.waitlistCount = event.waitlist.length
-    }
-    return toRsvpView(rsvp)
-  }
-
-  #renumberWaitlist(event: EventRecord, startIndex = 0): void {
-    for (let i = startIndex; i < event.waitlist.length; i += 1) {
-      const entry = event.rsvps.get(event.waitlist[i])
-      if (entry?.status === 'waitlisted') {
-        entry.position = i + 1
-      }
-    }
-    event.waitlistCount = event.waitlist.length
+    event.waitlist.push(rsvp.id)
+    return toRsvpView(rsvp, event.waitlist.length)
   }
 
   cancelRsvp(eventId: string, rsvpId: string, nowMs: number): void {
-    const event = this.#events.get(eventId)
-    if (!event) {
-      throw new HttpError(404, 'not_found', `Event not found: ${eventId}`)
-    }
+    const event = this.#getEventOrThrow(eventId)
     const rsvp = event.rsvps.get(rsvpId)
     if (!rsvp) {
       throw new HttpError(404, 'not_found', `RSVP not found: ${rsvpId}`)
@@ -279,7 +272,6 @@ export class EventStore {
       const waitlistIndex = event.waitlist.indexOf(rsvpId)
       if (waitlistIndex !== -1) {
         event.waitlist.splice(waitlistIndex, 1)
-        this.#renumberWaitlist(event, waitlistIndex)
       }
       return
     }
@@ -296,7 +288,6 @@ export class EventStore {
           status: 'confirmed',
         })
       }
-      this.#renumberWaitlist(event)
       return
     }
 

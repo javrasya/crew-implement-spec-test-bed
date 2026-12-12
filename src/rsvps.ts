@@ -15,13 +15,19 @@ export interface ConfirmedRsvpRecord extends RsvpBase {
 
 export interface WaitlistedRsvpRecord extends RsvpBase {
   status: 'waitlisted'
-  position: number
 }
 
 export type RsvpRecord = ConfirmedRsvpRecord | WaitlistedRsvpRecord
 
-export type ConfirmedRsvpView = ConfirmedRsvpRecord
-export type WaitlistedRsvpView = WaitlistedRsvpRecord
+export interface ConfirmedRsvpView extends RsvpBase {
+  status: 'confirmed'
+}
+
+export interface WaitlistedRsvpView extends RsvpBase {
+  status: 'waitlisted'
+  position: number
+}
+
 export type RsvpView = ConfirmedRsvpView | WaitlistedRsvpView
 
 export interface EventRsvpsView {
@@ -78,15 +84,20 @@ export function validateCreateRsvpInput(body: Record<string, unknown>): CreateRs
   return { name, email }
 }
 
-export function toRsvpView(rsvp: RsvpRecord): RsvpView {
+export function toRsvpView(rsvp: ConfirmedRsvpRecord): ConfirmedRsvpView
+export function toRsvpView(rsvp: WaitlistedRsvpRecord, position: number): WaitlistedRsvpView
+export function toRsvpView(rsvp: RsvpRecord, position?: number): RsvpView {
   if (rsvp.status === 'waitlisted') {
+    if (position === undefined) {
+      throw new Error(`Waitlisted RSVP ${rsvp.id} requires a queue position`)
+    }
     return {
       id: rsvp.id,
       eventId: rsvp.eventId,
       name: rsvp.name,
       email: rsvp.email,
       status: 'waitlisted',
-      position: rsvp.position,
+      position,
     }
   }
   return {

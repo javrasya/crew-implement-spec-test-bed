@@ -1,5 +1,10 @@
+import assert from 'node:assert/strict'
 import type { AddressInfo } from 'node:net'
+import type { EventView } from '../src/events.ts'
 import { type CreateServerOptions, createServer } from '../src/server.ts'
+
+export const DEFAULT_NOW = '2026-01-01T12:00:00.000Z'
+export const DEFAULT_EVENT_STARTS_AT = '2026-05-01T12:00:00Z'
 
 export interface TestServer {
   baseUrl: string
@@ -19,7 +24,7 @@ export interface JsonResponse<T = unknown> {
   raw: string
 }
 
-export function createClock(initial: string | number = '2026-01-01T12:00:00.000Z'): TestClock {
+export function createClock(initial: string | number = DEFAULT_NOW): TestClock {
   let current = typeof initial === 'number' ? initial : Date.parse(initial)
   return {
     now: () => current,
@@ -103,4 +108,17 @@ export async function requestJson<T = unknown>(
     body === undefined ? undefined : JSON.stringify(body),
     body === undefined ? undefined : { 'content-type': 'application/json' },
   )
+}
+
+export async function createEvent(
+  baseUrl: string,
+  overrides: Partial<{ title: string; capacity: number; startsAt: string }> = {},
+): Promise<EventView> {
+  const res = await requestJson<EventView>(baseUrl, 'POST', '/events', {
+    title: overrides.title ?? 'Design Review',
+    capacity: overrides.capacity ?? 10,
+    startsAt: overrides.startsAt ?? DEFAULT_EVENT_STARTS_AT,
+  })
+  assert.equal(res.status, 201)
+  return res.body
 }
