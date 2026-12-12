@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { HttpError } from './http.ts'
-import { type CreateRsvpInput, type RsvpRecord, type RsvpView, toRsvpView } from './rsvps.ts'
+import {
+  type ConfirmedRsvpView,
+  type CreateRsvpInput,
+  type EventRsvpsView,
+  type RsvpRecord,
+  type RsvpView,
+  type WaitlistedRsvpView,
+  toRsvpView,
+} from './rsvps.ts'
 
 export interface EventRecord {
   id: string
@@ -177,6 +185,28 @@ export class EventStore {
   get(id: string): EventView | undefined {
     const record = this.#events.get(id)
     return record ? toEventView(record) : undefined
+  }
+
+  listRsvps(eventId: string): EventRsvpsView | undefined {
+    const event = this.#events.get(eventId)
+    if (!event) {
+      return undefined
+    }
+
+    const confirmed: ConfirmedRsvpView[] = []
+    const waitlist: WaitlistedRsvpView[] = []
+
+    for (const rsvp of event.rsvps.values()) {
+      if (rsvp.status === 'confirmed') {
+        confirmed.push({ ...rsvp })
+      } else {
+        waitlist.push({ ...rsvp })
+      }
+    }
+
+    waitlist.sort((a, b) => a.position - b.position)
+
+    return { confirmed, waitlist }
   }
 
   createRsvp(eventId: string, input: CreateRsvpInput, nowMs: number): RsvpView {

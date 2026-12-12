@@ -72,6 +72,22 @@ async function handleRequest(
     }
 
     if (method === 'GET') {
+      const rsvpsMatch = /^\/events\/([^/]+)\/rsvps$/.exec(url.pathname)
+      if (rsvpsMatch) {
+        let eventId: string
+        try {
+          eventId = decodeURIComponent(rsvpsMatch[1])
+        } catch {
+          throw new HttpError(404, 'not_found', `Event not found: ${rsvpsMatch[1]}`)
+        }
+        const rsvps = ctx.events.listRsvps(eventId)
+        if (!rsvps) {
+          throw new HttpError(404, 'not_found', `Event not found: ${eventId}`)
+        }
+        sendJson(res, 200, rsvps)
+        return
+      }
+
       const eventMatch = /^\/events\/([^/]+)$/.exec(url.pathname)
       if (eventMatch) {
         let id: string

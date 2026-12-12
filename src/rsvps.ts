@@ -24,6 +24,11 @@ export type ConfirmedRsvpView = ConfirmedRsvpRecord
 export type WaitlistedRsvpView = WaitlistedRsvpRecord
 export type RsvpView = ConfirmedRsvpView | WaitlistedRsvpView
 
+export interface EventRsvpsView {
+  confirmed: ConfirmedRsvpView[]
+  waitlist: WaitlistedRsvpView[]
+}
+
 export interface CreateRsvpInput {
   name: string
   email: string
