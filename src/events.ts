@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { HttpError } from './http.ts'
+import { type CreateRsvpInput, type RsvpRecord, type RsvpView, toRsvpView } from './rsvps.ts'
 
 export interface EventRecord {
   id: string
@@ -9,6 +10,8 @@ export interface EventRecord {
   startsAtMs: number
   confirmedCount: number
   waitlistCount: number
+  rsvps: Map<string, RsvpRecord>
+  activeEmails: Set<string>
 }
 
 export interface EventView {
@@ -158,13 +161,47 @@ export class EventStore {
       startsAtMs: input.startsAtMs,
       confirmedCount: 0,
       waitlistCount: 0,
+      rsvps: new Map(),
+      activeEmails: new Set(),
     }
     this.#events.set(record.id, record)
     return toEventView(record)
   }
 
+  has(id: string): boolean {
+    return this.#events.has(id)
+  }
+
   get(id: string): EventView | undefined {
     const record = this.#events.get(id)
     return record ? toEventView(record) : undefined
+  }
+
+  createRsvp(eventId: string, input: CreateRsvpInput, nowMs: number): RsvpView {
+    const event = this.#events.get(eventId)
+    if (!event) {
+      throw new HttpError(404, 'not_found', `Event not found: ${eventId}`)
+    }
+    if (nowMs >= event.startsAtMs) {
+      throw new HttpError(409, 'conflict', 'Event has already started')
+    }
+    if (event.activeEmails.has(input.email)) {
+      throw new HttpError(409, 'conflict', 'Email already has an active RSVP for this event')
+    }
+    if (event.confirmedCount >= event.capacity) {
+      throw new HttpError(409, 'conflict', 'Event is at capacity')
+    }
+
+    const rsvp: RsvpRecord = {
+      id: randomUUID(),
+      eventId,
+      name: input.name,
+      email: input.email,
+      status: 'confirmed',
+    }
+    event.rsvps.set(rsvp.id, rsvp)
+    event.activeEmails.add(rsvp.email)
+    event.confirmedCount += 1
+    return toRsvpView(rsvp)
   }
 }
