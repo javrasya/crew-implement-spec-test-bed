@@ -606,3 +606,228 @@ test('POST /events/:id/rsvps enforces validation, invalid JSON, unknown event, a
   assert.equal(eventAfter.body.waitlistCount, 1)
   assert.equal(eventAfter.body.spotsLeft, 0)
 })
+
+test('DELETE /events/:id/rsvps/:rsvpId cancels a confirmed RSVP, returns 204 with empty body, and updates event counts', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  const event = await createEvent(server.baseUrl, { capacity: 2 })
+
+  const aliceRes = await requestJson<RsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    {
+      name: 'Alice',
+      email: 'alice@example.com',
+    },
+  )
+  assert.equal(aliceRes.status, 201)
+
+  const bobRes = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${event.id}/rsvps`, {
+    name: 'Bob',
+    email: 'bob@example.com',
+  })
+  assert.equal(bobRes.status, 201)
+
+  const deleteAlice = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${aliceRes.body.id}`,
+  )
+  assert.equal(deleteAlice.status, 204)
+  assert.equal(deleteAlice.raw, '')
+  assert.equal(deleteAlice.body, undefined)
+
+  const eventAfterFirst = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(eventAfterFirst.status, 200)
+  assert.equal(eventAfterFirst.body.confirmedCount, 1)
+  assert.equal(eventAfterFirst.body.spotsLeft, 1)
+  assert.equal(eventAfterFirst.body.waitlistCount, 0)
+
+  const deleteBob = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${bobRes.body.id}`,
+  )
+  assert.equal(deleteBob.status, 204)
+  assert.equal(deleteBob.raw, '')
+
+  const eventAfterSecond = await requestJson<EventView>(
+    server.baseUrl,
+    'GET',
+    `/events/${event.id}`,
+  )
+  assert.equal(eventAfterSecond.status, 200)
+  assert.equal(eventAfterSecond.body.confirmedCount, 0)
+  assert.equal(eventAfterSecond.body.spotsLeft, 2)
+  assert.equal(eventAfterSecond.body.waitlistCount, 0)
+})
+
+test('DELETE /events/:id/rsvps/:rsvpId allows the cancelled email to RSVP again and frees capacity', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  const event = await createEvent(server.baseUrl, { capacity: 1 })
+
+  const first = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${event.id}/rsvps`, {
+    name: 'Alice',
+    email: 'alice@example.com',
+  })
+  assert.equal(first.status, 201)
+
+  const fullAttempt = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    {
+      name: 'Bob',
+      email: 'bob@example.com',
+    },
+  )
+  assert.equal(fullAttempt.status, 409)
+  assert.equal(fullAttempt.body.error.code, 'conflict')
+
+  const cancelRes = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${first.body.id}`,
+  )
+  assert.equal(cancelRes.status, 204)
+  assert.equal(cancelRes.raw, '')
+
+  const reRsvp = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${event.id}/rsvps`, {
+    name: 'Alice Returned',
+    email: 'ALICE@EXAMPLE.COM',
+  })
+  assert.equal(reRsvp.status, 201)
+  assert.notEqual(reRsvp.body.id, first.body.id)
+  assert.deepEqual(reRsvp.body, {
+    id: reRsvp.body.id,
+    eventId: event.id,
+    name: 'Alice Returned',
+    email: 'alice@example.com',
+    status: 'confirmed',
+  })
+
+  const eventAfter = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(eventAfter.status, 200)
+  assert.equal(eventAfter.body.confirmedCount, 1)
+  assert.equal(eventAfter.body.spotsLeft, 0)
+})
+
+test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, unknown RSVP, mismatched event, and already-cancelled RSVP', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  const eventA = await createEvent(server.baseUrl, { title: 'Event Alpha', capacity: 5 })
+  const eventB = await createEvent(server.baseUrl, { title: 'Event Beta', capacity: 5 })
+
+  const rsvpA = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${eventA.id}/rsvps`, {
+    name: 'Alice',
+    email: 'alice@example.com',
+  })
+  assert.equal(rsvpA.status, 201)
+
+  const notFoundPaths = [
+    `/events/nonexistent-event/rsvps/${rsvpA.body.id}`,
+    `/events/%E0%A4%A/rsvps/${rsvpA.body.id}`,
+    `/events/${eventA.id}/rsvps/nonexistent-rsvp`,
+    `/events/${eventA.id}/rsvps/%E0%A4%A`,
+    `/events/${eventB.id}/rsvps/${rsvpA.body.id}`,
+  ]
+
+  for (const path of notFoundPaths) {
+    const res = await requestJson<ApiErrorBody>(server.baseUrl, 'DELETE', path)
+    assert.equal(res.status, 404, `Expected 404 for ${path}`)
+    assert.equal(res.body.error.code, 'not_found')
+    assert.equal(res.body.error.field, undefined)
+  }
+
+  const eventAAfterMismatched = await requestJson<EventView>(
+    server.baseUrl,
+    'GET',
+    `/events/${eventA.id}`,
+  )
+  assert.equal(eventAAfterMismatched.status, 200)
+  assert.equal(eventAAfterMismatched.body.confirmedCount, 1)
+  assert.equal(eventAAfterMismatched.body.spotsLeft, 4)
+
+  const firstCancel = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${eventA.id}/rsvps/${rsvpA.body.id}`,
+  )
+  assert.equal(firstCancel.status, 204)
+  assert.equal(firstCancel.raw, '')
+
+  const secondCancel = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'DELETE',
+    `/events/${eventA.id}/rsvps/${rsvpA.body.id}`,
+  )
+  assert.equal(secondCancel.status, 404)
+  assert.equal(secondCancel.body.error.code, 'not_found')
+  assert.equal(secondCancel.body.error.field, undefined)
+})
+
+test('DELETE /events/:id/rsvps/:rsvpId returns 409 conflict when now() is at or after event.startsAt and leaves the RSVP intact', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  // 2026-05-01T14:00:00+02:00 equals 2026-05-01T12:00:00.000Z
+  const event = await createEvent(server.baseUrl, {
+    capacity: 2,
+    startsAt: '2026-05-01T14:00:00+02:00',
+  })
+
+  const rsvp1 = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${event.id}/rsvps`, {
+    name: 'Before Start',
+    email: 'before@example.com',
+  })
+  assert.equal(rsvp1.status, 201)
+
+  const rsvp2 = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${event.id}/rsvps`, {
+    name: 'Stays Confirmed',
+    email: 'stays@example.com',
+  })
+  assert.equal(rsvp2.status, 201)
+
+  clock.set('2026-05-01T11:59:59.999Z')
+  const justBefore = await requestJson(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${rsvp1.body.id}`,
+  )
+  assert.equal(justBefore.status, 204)
+  assert.equal(justBefore.raw, '')
+
+  clock.set('2026-05-01T12:00:00.000Z')
+  const atStart = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${rsvp2.body.id}`,
+  )
+  assert.equal(atStart.status, 409)
+  assert.equal(atStart.body.error.code, 'conflict')
+  assert.equal(atStart.body.error.field, undefined)
+
+  clock.set('2026-05-01T12:00:00.001Z')
+  const afterStart = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'DELETE',
+    `/events/${event.id}/rsvps/${rsvp2.body.id}`,
+  )
+  assert.equal(afterStart.status, 409)
+  assert.equal(afterStart.body.error.code, 'conflict')
+  assert.equal(afterStart.body.error.field, undefined)
+
+  const eventAfter = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(eventAfter.status, 200)
+  assert.equal(eventAfter.body.confirmedCount, 1)
+  assert.equal(eventAfter.body.spotsLeft, 1)
+})

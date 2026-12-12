@@ -1,6 +1,13 @@
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { EventStore, validateCreateEventInput } from './events.ts'
-import { HttpError, InvalidJsonError, readJsonObject, sendError, sendJson } from './http.ts'
+import {
+  HttpError,
+  InvalidJsonError,
+  readJsonObject,
+  sendError,
+  sendJson,
+  sendNoContent,
+} from './http.ts'
 import { validateCreateRsvpInput } from './rsvps.ts'
 
 export interface CreateServerOptions {
@@ -67,6 +74,23 @@ async function handleRequest(
         const input = validateCreateRsvpInput(body)
         const rsvp = ctx.events.createRsvp(eventId, input, ctx.now())
         sendJson(res, 201, rsvp)
+        return
+      }
+    }
+
+    if (method === 'DELETE') {
+      const cancelRsvpMatch = /^\/events\/([^/]+)\/rsvps\/([^/]+)$/.exec(url.pathname)
+      if (cancelRsvpMatch) {
+        let eventId: string
+        let rsvpId: string
+        try {
+          eventId = decodeURIComponent(cancelRsvpMatch[1])
+          rsvpId = decodeURIComponent(cancelRsvpMatch[2])
+        } catch {
+          throw new HttpError(404, 'not_found', `RSVP not found: ${cancelRsvpMatch[2]}`)
+        }
+        ctx.events.cancelRsvp(eventId, rsvpId, ctx.now())
+        sendNoContent(res)
         return
       }
     }

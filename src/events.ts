@@ -248,4 +248,22 @@ export class EventStore {
     }
     return toRsvpView(rsvp)
   }
+
+  cancelRsvp(eventId: string, rsvpId: string, nowMs: number): void {
+    const event = this.#events.get(eventId)
+    if (!event) {
+      throw new HttpError(404, 'not_found', `Event not found: ${eventId}`)
+    }
+    const rsvp = event.rsvps.get(rsvpId)
+    if (!rsvp) {
+      throw new HttpError(404, 'not_found', `RSVP not found: ${rsvpId}`)
+    }
+    if (nowMs >= event.startsAtMs) {
+      throw new HttpError(409, 'conflict', 'Event has already started')
+    }
+
+    event.rsvps.delete(rsvpId)
+    event.activeEmails.delete(rsvp.email)
+    event.confirmedCount -= 1
+  }
 }
