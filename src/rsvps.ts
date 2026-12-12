@@ -1,22 +1,28 @@
 import { HttpError } from './http.ts'
 
-export type RsvpStatus = 'confirmed'
+export type RsvpStatus = 'confirmed' | 'waitlisted'
 
-export interface RsvpRecord {
+interface RsvpBase {
   id: string
   eventId: string
   name: string
   email: string
-  status: RsvpStatus
 }
 
-export interface RsvpView {
-  id: string
-  eventId: string
-  name: string
-  email: string
-  status: RsvpStatus
+export interface ConfirmedRsvpRecord extends RsvpBase {
+  status: 'confirmed'
 }
+
+export interface WaitlistedRsvpRecord extends RsvpBase {
+  status: 'waitlisted'
+  position: number
+}
+
+export type RsvpRecord = ConfirmedRsvpRecord | WaitlistedRsvpRecord
+
+export type ConfirmedRsvpView = ConfirmedRsvpRecord
+export type WaitlistedRsvpView = WaitlistedRsvpRecord
+export type RsvpView = ConfirmedRsvpView | WaitlistedRsvpView
 
 export interface CreateRsvpInput {
   name: string
@@ -68,11 +74,21 @@ export function validateCreateRsvpInput(body: Record<string, unknown>): CreateRs
 }
 
 export function toRsvpView(rsvp: RsvpRecord): RsvpView {
+  if (rsvp.status === 'waitlisted') {
+    return {
+      id: rsvp.id,
+      eventId: rsvp.eventId,
+      name: rsvp.name,
+      email: rsvp.email,
+      status: 'waitlisted',
+      position: rsvp.position,
+    }
+  }
   return {
     id: rsvp.id,
     eventId: rsvp.eventId,
     name: rsvp.name,
     email: rsvp.email,
-    status: rsvp.status,
+    status: 'confirmed',
   }
 }

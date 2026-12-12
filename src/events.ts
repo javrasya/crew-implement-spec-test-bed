@@ -10,6 +10,7 @@ export interface EventRecord {
   startsAtMs: number
   confirmedCount: number
   waitlistCount: number
+  waitlist: string[]
   rsvps: Map<string, RsvpRecord>
   activeEmails: Set<string>
 }
@@ -161,6 +162,7 @@ export class EventStore {
       startsAtMs: input.startsAtMs,
       confirmedCount: 0,
       waitlistCount: 0,
+      waitlist: [],
       rsvps: new Map(),
       activeEmails: new Set(),
     }
@@ -188,20 +190,32 @@ export class EventStore {
     if (event.activeEmails.has(input.email)) {
       throw new HttpError(409, 'conflict', 'Email already has an active RSVP for this event')
     }
-    if (event.confirmedCount >= event.capacity) {
-      throw new HttpError(409, 'conflict', 'Event is at capacity')
-    }
+    const rsvp: RsvpRecord =
+      event.confirmedCount < event.capacity
+        ? {
+            id: randomUUID(),
+            eventId,
+            name: input.name,
+            email: input.email,
+            status: 'confirmed',
+          }
+        : {
+            id: randomUUID(),
+            eventId,
+            name: input.name,
+            email: input.email,
+            status: 'waitlisted',
+            position: event.waitlist.length + 1,
+          }
 
-    const rsvp: RsvpRecord = {
-      id: randomUUID(),
-      eventId,
-      name: input.name,
-      email: input.email,
-      status: 'confirmed',
-    }
     event.rsvps.set(rsvp.id, rsvp)
     event.activeEmails.add(rsvp.email)
-    event.confirmedCount += 1
+    if (rsvp.status === 'confirmed') {
+      event.confirmedCount += 1
+    } else {
+      event.waitlist.push(rsvp.id)
+      event.waitlistCount = event.waitlist.length
+    }
     return toRsvpView(rsvp)
   }
 }

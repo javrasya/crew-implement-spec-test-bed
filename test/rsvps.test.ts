@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { EventView } from '../src/events.ts'
 import type { ApiErrorBody } from '../src/http.ts'
-import type { RsvpView } from '../src/rsvps.ts'
+import type { RsvpView, WaitlistedRsvpView } from '../src/rsvps.ts'
 import { createClock, requestJson, requestRaw, startTestServer } from './helpers.ts'
 
 const FIXED_NOW = '2026-01-01T12:00:00.000Z'
@@ -343,4 +343,266 @@ test('POST /events/:id/rsvps returns 409 conflict when now() is at or after even
   assert.equal(eventAfter.status, 200)
   assert.equal(eventAfter.body.confirmedCount, 1)
   assert.equal(eventAfter.body.spotsLeft, 4)
+})
+
+test('POST /events/:id/rsvps places overflow RSVPs on FIFO waitlist with 1-based positions and updates GET /events/:id', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  const event = await createEvent(server.baseUrl, { capacity: 2 })
+
+  const confirmed1 = await requestJson<RsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Alice', email: 'alice@example.com' },
+  )
+  assert.equal(confirmed1.status, 201)
+  assert.equal(confirmed1.body.status, 'confirmed')
+
+  const confirmed2 = await requestJson<RsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Bob', email: 'bob@example.com' },
+  )
+  assert.equal(confirmed2.status, 201)
+  assert.equal(confirmed2.body.status, 'confirmed')
+
+  const fullEvent = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(fullEvent.status, 200)
+  assert.equal(fullEvent.body.confirmedCount, 2)
+  assert.equal(fullEvent.body.waitlistCount, 0)
+  assert.equal(fullEvent.body.spotsLeft, 0)
+
+  const seenIds = new Set([confirmed1.body.id, confirmed2.body.id])
+  const overflowAttendees = [
+    {
+      rawName: '  Carol Danvers  ',
+      expectedName: 'Carol Danvers',
+      rawEmail: '  Carol@Example.COM  ',
+      expectedEmail: 'carol@example.com',
+    },
+    {
+      rawName: 'Dan',
+      expectedName: 'Dan',
+      rawEmail: 'dan@example.com',
+      expectedEmail: 'dan@example.com',
+    },
+    {
+      rawName: 'Eve',
+      expectedName: 'Eve',
+      rawEmail: 'eve@example.com',
+      expectedEmail: 'eve@example.com',
+    },
+  ]
+
+  for (const [index, attendee] of overflowAttendees.entries()) {
+    const position = index + 1
+    const res = await requestJson<WaitlistedRsvpView>(
+      server.baseUrl,
+      'POST',
+      `/events/${event.id}/rsvps`,
+      { name: attendee.rawName, email: attendee.rawEmail },
+    )
+    assert.equal(res.status, 201)
+    assert.equal(typeof res.body.id, 'string')
+    assert.ok(res.body.id.length > 0)
+    assert.ok(!seenIds.has(res.body.id))
+    seenIds.add(res.body.id)
+    assert.deepEqual(res.body, {
+      id: res.body.id,
+      eventId: event.id,
+      name: attendee.expectedName,
+      email: attendee.expectedEmail,
+      status: 'waitlisted',
+      position,
+    })
+
+    const eventRes = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+    assert.equal(eventRes.status, 200)
+    assert.equal(eventRes.body.confirmedCount, 2)
+    assert.equal(eventRes.body.waitlistCount, position)
+    assert.equal(eventRes.body.spotsLeft, 0)
+  }
+})
+
+test('POST /events/:id/rsvps rejects duplicate emails across confirmed and waitlisted RSVPs on a full event', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  const eventA = await createEvent(server.baseUrl, { title: 'Event Alpha', capacity: 1 })
+  const eventB = await createEvent(server.baseUrl, { title: 'Event Beta', capacity: 1 })
+
+  const confirmedA = await requestJson<RsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${eventA.id}/rsvps`,
+    { name: 'Alice', email: 'alice@example.com' },
+  )
+  assert.equal(confirmedA.status, 201)
+  assert.equal(confirmedA.body.status, 'confirmed')
+
+  const waitlisted1 = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${eventA.id}/rsvps`,
+    { name: 'Bob', email: 'bob@example.com' },
+  )
+  assert.equal(waitlisted1.status, 201)
+  assert.equal(waitlisted1.body.status, 'waitlisted')
+  assert.equal(waitlisted1.body.position, 1)
+
+  for (const duplicateEmail of [
+    'alice@example.com',
+    'ALICE@EXAMPLE.COM',
+    '  Alice@Example.Com  ',
+    'bob@example.com',
+    'BOB@EXAMPLE.COM',
+    '  Bob@Example.Com  ',
+  ]) {
+    const dup = await requestJson<ApiErrorBody>(
+      server.baseUrl,
+      'POST',
+      `/events/${eventA.id}/rsvps`,
+      { name: 'Duplicate', email: duplicateEmail },
+    )
+    assert.equal(dup.status, 409)
+    assert.equal(dup.body.error.code, 'conflict')
+    assert.equal(dup.body.error.field, undefined)
+  }
+
+  const waitlisted2 = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${eventA.id}/rsvps`,
+    { name: 'Carol', email: 'carol@example.com' },
+  )
+  assert.equal(waitlisted2.status, 201)
+  assert.equal(waitlisted2.body.status, 'waitlisted')
+  assert.equal(waitlisted2.body.position, 2)
+
+  const eventAAfter = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${eventA.id}`)
+  assert.equal(eventAAfter.status, 200)
+  assert.equal(eventAAfter.body.confirmedCount, 1)
+  assert.equal(eventAAfter.body.waitlistCount, 2)
+  assert.equal(eventAAfter.body.spotsLeft, 0)
+
+  const confirmedB = await requestJson<RsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${eventB.id}/rsvps`,
+    { name: 'Other', email: 'other@example.com' },
+  )
+  assert.equal(confirmedB.status, 201)
+
+  const waitlistedOnB = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${eventB.id}/rsvps`,
+    { name: 'Bob', email: 'BOB@EXAMPLE.COM' },
+  )
+  assert.equal(waitlistedOnB.status, 201)
+  assert.equal(waitlistedOnB.body.status, 'waitlisted')
+  assert.equal(waitlistedOnB.body.position, 1)
+})
+
+test('POST /events/:id/rsvps enforces validation, invalid JSON, unknown event, and already-started rules when event is full', async (t) => {
+  const clock = createClock(FIXED_NOW)
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  const event = await createEvent(server.baseUrl, {
+    capacity: 1,
+    startsAt: '2026-05-01T14:00:00+02:00',
+  })
+
+  const confirmed = await requestJson<RsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Alice', email: 'alice@example.com' },
+  )
+  assert.equal(confirmed.status, 201)
+
+  const badName = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: '   ', email: 'valid@example.com' },
+  )
+  assert.equal(badName.status, 400)
+  assert.equal(badName.body.error.code, 'validation_failed')
+  assert.equal(badName.body.error.field, 'name')
+
+  const badEmail = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Bob', email: 'not-an-email' },
+  )
+  assert.equal(badEmail.status, 400)
+  assert.equal(badEmail.body.error.code, 'validation_failed')
+  assert.equal(badEmail.body.error.field, 'email')
+
+  const badJson = await requestRaw<ApiErrorBody>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    '{bad',
+    { 'content-type': 'application/json' },
+  )
+  assert.equal(badJson.status, 400)
+  assert.equal(badJson.body.error.code, 'invalid_json')
+  assert.equal(badJson.body.error.field, undefined)
+
+  const unknownEvent = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'POST',
+    '/events/missing-event/rsvps',
+    { name: 'Bob', email: 'bob@example.com' },
+  )
+  assert.equal(unknownEvent.status, 404)
+  assert.equal(unknownEvent.body.error.code, 'not_found')
+  assert.equal(unknownEvent.body.error.field, undefined)
+
+  const beforeStartWaitlist = await requestJson<WaitlistedRsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Bob', email: 'bob@example.com' },
+  )
+  assert.equal(beforeStartWaitlist.status, 201)
+  assert.equal(beforeStartWaitlist.body.status, 'waitlisted')
+  assert.equal(beforeStartWaitlist.body.position, 1)
+
+  clock.set('2026-05-01T12:00:00.000Z')
+  const atStart = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Carol', email: 'carol@example.com' },
+  )
+  assert.equal(atStart.status, 409)
+  assert.equal(atStart.body.error.code, 'conflict')
+  assert.equal(atStart.body.error.field, undefined)
+
+  clock.set('2026-05-01T12:00:00.001Z')
+  const afterStart = await requestJson<ApiErrorBody>(
+    server.baseUrl,
+    'POST',
+    `/events/${event.id}/rsvps`,
+    { name: 'Dan', email: 'dan@example.com' },
+  )
+  assert.equal(afterStart.status, 409)
+  assert.equal(afterStart.body.error.code, 'conflict')
+  assert.equal(afterStart.body.error.field, undefined)
+
+  const eventAfter = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(eventAfter.status, 200)
+  assert.equal(eventAfter.body.confirmedCount, 1)
+  assert.equal(eventAfter.body.waitlistCount, 1)
+  assert.equal(eventAfter.body.spotsLeft, 0)
 })
