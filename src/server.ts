@@ -1,16 +1,25 @@
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { sendError, sendJson } from './http.ts'
+import { EventStore, validateCreateEventInput } from './events.ts'
+import { HttpError, InvalidJsonError, readJsonObject, sendError, sendJson } from './http.ts'
 
 export interface CreateServerOptions {
   /** Clock function returning epoch milliseconds; defaults to Date.now. */
   now?: () => number
 }
 
+interface ServerContext {
+  now: () => number
+  events: EventStore
+}
+
 export function createServer(options: CreateServerOptions = {}): Server {
-  const now = options.now ?? Date.now
+  const ctx: ServerContext = {
+    now: options.now ?? Date.now,
+    events: new EventStore(),
+  }
 
   return http.createServer((req: IncomingMessage, res: ServerResponse) => {
-    void handleRequest(req, res, now).catch((err: unknown) => {
+    void handleRequest(req, res, ctx).catch((err: unknown) => {
       const message = err instanceof Error ? err.message : 'Unexpected server error'
       if (!res.headersSent) {
         sendJson(res, 500, { error: { code: 'internal_error', message } })
@@ -22,15 +31,53 @@ export function createServer(options: CreateServerOptions = {}): Server {
 async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
-  _now: () => number,
+  ctx: ServerContext,
 ): Promise<void> {
   const method = req.method ?? 'GET'
   const url = new URL(req.url ?? '/', 'http://localhost')
 
-  if (method === 'GET' && url.pathname === '/health') {
-    sendJson(res, 200, { status: 'ok' })
-    return
-  }
+  try {
+    if (method === 'GET' && url.pathname === '/health') {
+      sendJson(res, 200, { status: 'ok' })
+      return
+    }
 
-  sendError(res, 404, 'not_found', `Route not found: ${method} ${url.pathname}`)
+    if (method === 'POST' && url.pathname === '/events') {
+      const body = await readJsonObject(req)
+      const input = validateCreateEventInput(body, ctx.now())
+      const event = ctx.events.create(input)
+      sendJson(res, 201, event)
+      return
+    }
+
+    if (method === 'GET') {
+      const eventMatch = /^\/events\/([^/]+)$/.exec(url.pathname)
+      if (eventMatch) {
+        let id: string
+        try {
+          id = decodeURIComponent(eventMatch[1])
+        } catch {
+          throw new HttpError(404, 'not_found', `Event not found: ${eventMatch[1]}`)
+        }
+        const event = ctx.events.get(id)
+        if (!event) {
+          throw new HttpError(404, 'not_found', `Event not found: ${id}`)
+        }
+        sendJson(res, 200, event)
+        return
+      }
+    }
+
+    sendError(res, 404, 'not_found', `Route not found: ${method} ${url.pathname}`)
+  } catch (err: unknown) {
+    if (err instanceof InvalidJsonError) {
+      sendError(res, 400, 'invalid_json', err.message)
+      return
+    }
+    if (err instanceof HttpError) {
+      sendError(res, err.status, err.code, err.message, err.field)
+      return
+    }
+    throw err
+  }
 }

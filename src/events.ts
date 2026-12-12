@@ -1,0 +1,169 @@
+import { randomUUID } from 'node:crypto'
+import { HttpError } from './http.ts'
+
+export interface EventRecord {
+  id: string
+  title: string
+  capacity: number
+  startsAt: string
+  startsAtMs: number
+  confirmedCount: number
+  waitlistCount: number
+}
+
+export interface EventView {
+  id: string
+  title: string
+  capacity: number
+  startsAt: string
+  confirmedCount: number
+  waitlistCount: number
+  spotsLeft: number
+}
+
+export interface CreateEventInput {
+  title: string
+  capacity: number
+  startsAt: string
+  startsAtMs: number
+}
+
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/
+
+function parseStrictIsoTimestamp(value: string): number | null {
+  const match = ISO_TIMESTAMP_RE.exec(value)
+  if (!match) {
+    return null
+  }
+
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return null
+  }
+  if (hour > 23 || minute > 59 || second > 59) {
+    return null
+  }
+
+  // Validate calendar day independently of timezone offset so valid offsets crossing UTC midnight pass.
+  const calendarDate = new Date(Date.UTC(year, month - 1, day))
+  if (
+    calendarDate.getUTCFullYear() !== year ||
+    calendarDate.getUTCMonth() !== month - 1 ||
+    calendarDate.getUTCDate() !== day
+  ) {
+    return null
+  }
+
+  if (match[7] !== 'Z') {
+    const offsetHour = Number(match[9])
+    const offsetMinute = Number(match[10])
+    if (offsetHour > 23 || offsetMinute > 59) {
+      return null
+    }
+  }
+
+  const parsedMs = Date.parse(value)
+  return Number.isNaN(parsedMs) ? null : parsedMs
+}
+
+export function validateCreateEventInput(
+  body: Record<string, unknown>,
+  nowMs: number,
+): CreateEventInput {
+  if (typeof body.title !== 'string') {
+    throw new HttpError(400, 'validation_failed', 'title must be a string', 'title')
+  }
+  const title = body.title.trim()
+  if (title.length < 3 || title.length > 100) {
+    throw new HttpError(
+      400,
+      'validation_failed',
+      'title must be between 3 and 100 characters',
+      'title',
+    )
+  }
+
+  if (
+    typeof body.capacity !== 'number' ||
+    !Number.isInteger(body.capacity) ||
+    body.capacity < 1 ||
+    body.capacity > 1000
+  ) {
+    throw new HttpError(
+      400,
+      'validation_failed',
+      'capacity must be an integer between 1 and 1000',
+      'capacity',
+    )
+  }
+
+  if (typeof body.startsAt !== 'string') {
+    throw new HttpError(
+      400,
+      'validation_failed',
+      'startsAt must be an ISO-8601 timestamp with timezone',
+      'startsAt',
+    )
+  }
+  const startsAtMs = parseStrictIsoTimestamp(body.startsAt)
+  if (startsAtMs === null) {
+    throw new HttpError(
+      400,
+      'validation_failed',
+      'startsAt must be a valid ISO-8601 timestamp with explicit timezone (Z or ±HH:MM)',
+      'startsAt',
+    )
+  }
+  if (startsAtMs <= nowMs) {
+    throw new HttpError(400, 'validation_failed', 'startsAt must be in the future', 'startsAt')
+  }
+
+  return {
+    title,
+    capacity: body.capacity,
+    startsAt: body.startsAt,
+    startsAtMs,
+  }
+}
+
+export function toEventView(event: EventRecord): EventView {
+  return {
+    id: event.id,
+    title: event.title,
+    capacity: event.capacity,
+    startsAt: event.startsAt,
+    confirmedCount: event.confirmedCount,
+    waitlistCount: event.waitlistCount,
+    spotsLeft: Math.max(0, event.capacity - event.confirmedCount),
+  }
+}
+
+export class EventStore {
+  readonly #events = new Map<string, EventRecord>()
+
+  create(input: CreateEventInput): EventView {
+    const record: EventRecord = {
+      id: randomUUID(),
+      title: input.title,
+      capacity: input.capacity,
+      startsAt: input.startsAt,
+      startsAtMs: input.startsAtMs,
+      confirmedCount: 0,
+      waitlistCount: 0,
+    }
+    this.#events.set(record.id, record)
+    return toEventView(record)
+  }
+
+  get(id: string): EventView | undefined {
+    const record = this.#events.get(id)
+    return record ? toEventView(record) : undefined
+  }
+}

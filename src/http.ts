@@ -37,6 +37,20 @@ export function sendError(
   sendJson(res, status, body)
 }
 
+export class HttpError extends Error {
+  readonly status: number
+  readonly code: ErrorCode
+  readonly field?: string
+
+  constructor(status: number, code: ErrorCode, message: string, field?: string) {
+    super(message)
+    this.name = 'HttpError'
+    this.status = status
+    this.code = code
+    this.field = field
+  }
+}
+
 export class InvalidJsonError extends Error {
   constructor(message = 'Request body must be valid JSON') {
     super(message)
@@ -58,4 +72,12 @@ export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   } catch {
     throw new InvalidJsonError()
   }
+}
+
+export async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const body = await readJsonBody(req)
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new InvalidJsonError('Request body must be a JSON object')
+  }
+  return body as Record<string, unknown>
 }
