@@ -255,7 +255,7 @@ export class EventStore {
       throw new HttpError(404, 'not_found', `Event not found: ${eventId}`)
     }
     const rsvp = event.rsvps.get(rsvpId)
-    if (!rsvp) {
+    if (rsvp?.status !== 'confirmed') {
       throw new HttpError(404, 'not_found', `RSVP not found: ${rsvpId}`)
     }
     if (nowMs >= event.startsAtMs) {

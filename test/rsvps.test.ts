@@ -716,7 +716,7 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, 
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
-  const eventA = await createEvent(server.baseUrl, { title: 'Event Alpha', capacity: 5 })
+  const eventA = await createEvent(server.baseUrl, { title: 'Event Alpha', capacity: 1 })
   const eventB = await createEvent(server.baseUrl, { title: 'Event Beta', capacity: 5 })
 
   const rsvpA = await requestJson<RsvpView>(server.baseUrl, 'POST', `/events/${eventA.id}/rsvps`, {
@@ -724,6 +724,17 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, 
     email: 'alice@example.com',
   })
   assert.equal(rsvpA.status, 201)
+  const waitlisted = await requestJson<RsvpView>(
+    server.baseUrl,
+    'POST',
+    `/events/${eventA.id}/rsvps`,
+    {
+      name: 'Bob',
+      email: 'bob@example.com',
+    },
+  )
+  assert.equal(waitlisted.status, 201)
+  assert.equal(waitlisted.body.status, 'waitlisted')
 
   const notFoundPaths = [
     `/events/nonexistent-event/rsvps/${rsvpA.body.id}`,
@@ -731,6 +742,7 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, 
     `/events/${eventA.id}/rsvps/nonexistent-rsvp`,
     `/events/${eventA.id}/rsvps/%E0%A4%A`,
     `/events/${eventB.id}/rsvps/${rsvpA.body.id}`,
+    `/events/${eventA.id}/rsvps/${waitlisted.body.id}`,
   ]
 
   for (const path of notFoundPaths) {
@@ -747,7 +759,8 @@ test('DELETE /events/:id/rsvps/:rsvpId returns 404 not_found for unknown event, 
   )
   assert.equal(eventAAfterMismatched.status, 200)
   assert.equal(eventAAfterMismatched.body.confirmedCount, 1)
-  assert.equal(eventAAfterMismatched.body.spotsLeft, 4)
+  assert.equal(eventAAfterMismatched.body.spotsLeft, 0)
+  assert.equal(eventAAfterMismatched.body.waitlistCount, 1)
 
   const firstCancel = await requestJson(
     server.baseUrl,
