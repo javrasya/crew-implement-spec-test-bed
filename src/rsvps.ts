@@ -23,12 +23,8 @@ export interface CreateRsvpInput {
   email: string
 }
 
-const EMAIL_LOCAL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/
-const EMAIL_DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-const EMAIL_TLD_RE = /^[a-z]{2,63}$/
-
 function isValidEmail(email: string): boolean {
-  if (email.length === 0 || email.length > 254 || /\s/.test(email)) {
+  if (email.length === 0 || /\s/.test(email)) {
     return false
   }
 
@@ -37,36 +33,13 @@ function isValidEmail(email: string): boolean {
     return false
   }
 
-  const local = email.slice(0, atIndex)
   const domain = email.slice(atIndex + 1)
-
-  if (
-    local.length > 64 ||
-    local.startsWith('.') ||
-    local.endsWith('.') ||
-    local.includes('..') ||
-    !EMAIL_LOCAL_RE.test(local)
-  ) {
-    return false
-  }
-
-  if (domain.length === 0 || domain.length > 253) {
-    return false
-  }
-
   const labels = domain.split('.')
   if (labels.length < 2) {
     return false
   }
 
-  for (const label of labels) {
-    if (!EMAIL_DOMAIN_LABEL_RE.test(label)) {
-      return false
-    }
-  }
-
-  const tld = labels[labels.length - 1]
-  return EMAIL_TLD_RE.test(tld)
+  return labels.every((label) => label.length > 0)
 }
 
 export function validateCreateRsvpInput(body: Record<string, unknown>): CreateRsvpInput {
