@@ -29,7 +29,7 @@ export interface CreateEventInput {
 }
 
 const ISO_TIMESTAMP_RE =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):(\d{2}))$/
 
 function parseStrictIsoTimestamp(value: string): number | null {
   const match = ISO_TIMESTAMP_RE.exec(value)
@@ -42,7 +42,7 @@ function parseStrictIsoTimestamp(value: string): number | null {
   const day = Number(match[3])
   const hour = Number(match[4])
   const minute = Number(match[5])
-  const second = Number(match[6])
+  const second = match[6] === undefined ? 0 : Number(match[6])
 
   if (month < 1 || month > 12 || day < 1 || day > 31) {
     return null
@@ -51,8 +51,9 @@ function parseStrictIsoTimestamp(value: string): number | null {
     return null
   }
 
-  // Validate calendar day independently of timezone offset so valid offsets crossing UTC midnight pass.
-  const calendarDate = new Date(Date.UTC(year, month - 1, day))
+  // Validate calendar day independently of timezone offset and without Date.UTC's 0..99 -> 1900..1999 remapping.
+  const calendarDate = new Date(0)
+  calendarDate.setUTCFullYear(year, month - 1, day)
   if (
     calendarDate.getUTCFullYear() !== year ||
     calendarDate.getUTCMonth() !== month - 1 ||

@@ -66,6 +66,9 @@ test('POST /events accepts valid ISO-8601 startsAt variants and tight future bou
 
   const validTimestamps = [
     '2028-02-29T12:00:00Z',
+    '2026-05-01T12:00Z',
+    '2026-05-01T12:00+02:00',
+    '2026-05-01T12:00-05:30',
     '2026-05-01T00:30:00+02:00',
     '2026-04-30T23:30:00-02:00',
     '2026-05-01T12:00:00+00:00',
@@ -82,6 +85,33 @@ test('POST /events accepts valid ISO-8601 startsAt variants and tight future bou
     })
     assert.equal(res.status, 201, `Expected 201 for startsAt=${startsAt}`)
     assert.equal(res.body.startsAt, startsAt)
+  }
+})
+
+test('POST /events validates ISO-8601 timestamps in years 0000-0099 without 1900s remapping', async (t) => {
+  const clock = createClock('0099-01-01T00:00:00Z')
+  const server = await startTestServer({ now: clock.now })
+  t.after(() => server.close())
+
+  for (const startsAt of ['0099-05-01T12:00:00Z', '0099-05-01T12:00Z']) {
+    const res = await requestJson<EventView>(server.baseUrl, 'POST', '/events', {
+      title: 'Early Century Event',
+      capacity: 10,
+      startsAt,
+    })
+    assert.equal(res.status, 201, `Expected 201 for startsAt=${startsAt}`)
+    assert.equal(res.body.startsAt, startsAt)
+  }
+
+  for (const startsAt of ['0099-02-29T12:00:00Z', '0098-12-31T23:59:59Z']) {
+    const res = await requestJson<ApiErrorBody>(server.baseUrl, 'POST', '/events', {
+      title: 'Early Century Event',
+      capacity: 10,
+      startsAt,
+    })
+    assert.equal(res.status, 400, `Expected 400 for startsAt=${startsAt}`)
+    assert.equal(res.body.error.code, 'validation_failed')
+    assert.equal(res.body.error.field, 'startsAt')
   }
 })
 
@@ -145,6 +175,8 @@ test('POST /events rejects invalid, timezone-missing, or non-future startsAt wit
     'not-a-date',
     'Fri, 01 May 2026 12:00:00 GMT',
     '2026-05-01',
+    '2026-05-01T12:00',
+    '2026-05-01T12:00.123Z',
     '2026-05-01T12:00:00',
     '2026-05-01 12:00:00',
     '2026-05-01 12:00:00Z',
@@ -156,6 +188,7 @@ test('POST /events rejects invalid, timezone-missing, or non-future startsAt wit
     '2026-04-31T12:00:00Z',
     '2026-02-30T12:00:00+02:00',
     '2026-05-01T24:00:00Z',
+    '2026-01-01T12:00Z',
     '2026-01-01T12:00:00Z',
     '2026-01-01T14:00:00+02:00',
     '2026-01-01T11:59:59.999Z',
@@ -178,7 +211,24 @@ test('POST /events rejects empty, malformed, and non-object JSON bodies with 400
   const server = await startTestServer({ now: clock.now })
   t.after(() => server.close())
 
-  const invalidRawBodies = ['', '   ', '{invalid', 'null', '[]', '"hello"', '42', 'true']
+  const validEventJson = JSON.stringify({
+    title: 'Workshop',
+    capacity: 10,
+    startsAt: FUTURE_STARTS_AT,
+  })
+  const invalidRawBodies = [
+    '',
+    '   ',
+    '\u00A0',
+    `\u00A0${validEventJson}`,
+    `${validEventJson}\u00A0`,
+    '{invalid',
+    'null',
+    '[]',
+    '"hello"',
+    '42',
+    'true',
+  ]
 
   for (const rawBody of invalidRawBodies) {
     const res = await requestRaw<ApiErrorBody>(server.baseUrl, 'POST', '/events', rawBody, {
