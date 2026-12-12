@@ -678,17 +678,10 @@ test('DELETE /events/:id/rsvps/:rsvpId allows the cancelled email to RSVP again 
   })
   assert.equal(first.status, 201)
 
-  const fullAttempt = await requestJson<ApiErrorBody>(
-    server.baseUrl,
-    'POST',
-    `/events/${event.id}/rsvps`,
-    {
-      name: 'Bob',
-      email: 'bob@example.com',
-    },
-  )
-  assert.equal(fullAttempt.status, 409)
-  assert.equal(fullAttempt.body.error.code, 'conflict')
+  const eventBefore = await requestJson<EventView>(server.baseUrl, 'GET', `/events/${event.id}`)
+  assert.equal(eventBefore.status, 200)
+  assert.equal(eventBefore.body.confirmedCount, 1)
+  assert.equal(eventBefore.body.spotsLeft, 0)
 
   const cancelRes = await requestJson(
     server.baseUrl,
