@@ -1,5 +1,5 @@
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { createEventStore, EventValidationError } from './events.ts'
+import { createEventStore, RsvpConflictError, ValidationError } from './events.ts'
 import { InvalidJsonError, readJsonBody, sendError, sendJson } from './http.ts'
 
 export interface CreateServerOptions {
@@ -18,8 +18,12 @@ export function createServer(options: CreateServerOptions = {}): Server {
         sendError(res, 400, 'invalid_json', err.message)
         return
       }
-      if (err instanceof EventValidationError) {
+      if (err instanceof ValidationError) {
         sendError(res, 400, 'validation_failed', err.message, err.field)
+        return
+      }
+      if (err instanceof RsvpConflictError) {
+        sendError(res, 409, 'conflict', err.message)
         return
       }
       const message = err instanceof Error ? err.message : 'Unexpected server error'
@@ -45,9 +49,20 @@ async function handleRequest(
   }
 
   if (method === 'POST' && url.pathname === '/events') {
-    const body = await readJsonBody(req)
-    if (!isJsonObject(body)) throw new InvalidJsonError('Request body must be a JSON object')
+    const body = await readJsonObject(req)
     sendJson(res, 201, events.create(body, now()))
+    return
+  }
+
+  const rsvpRoute = method === 'POST' && /^\/events\/([^/]+)\/rsvps$/u.exec(url.pathname)
+  if (rsvpRoute) {
+    const body = await readJsonObject(req)
+    const rsvp = events.register(rsvpRoute[1], body, now())
+    if (rsvp) {
+      sendJson(res, 201, rsvp)
+    } else {
+      sendError(res, 404, 'not_found', 'Event not found')
+    }
     return
   }
 
@@ -65,6 +80,10 @@ async function handleRequest(
   sendError(res, 404, 'not_found', `Route not found: ${method} ${url.pathname}`)
 }
 
-function isJsonObject(body: unknown): body is Record<string, unknown> {
-  return typeof body === 'object' && body !== null && !Array.isArray(body)
+async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const body = await readJsonBody(req)
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new InvalidJsonError('Request body must be a JSON object')
+  }
+  return body as Record<string, unknown>
 }
