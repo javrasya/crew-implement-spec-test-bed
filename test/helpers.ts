@@ -8,13 +8,29 @@ export interface TestServer {
 
 export async function startTestServer(options: CreateServerOptions = {}): Promise<TestServer> {
   const server = createServer(options)
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', reject)
-      resolve()
-    })
+  const ports = (process.env.CREW_PORTS || '0').split(',').flatMap((range) => {
+    const [first, last = first] = range.split('-').map(Number)
+    return Array.from({ length: last - first + 1 }, (_, index) => first + index)
   })
+  for (const [index, port] of ports.entries()) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(port, '127.0.0.1', () => {
+          server.off('error', reject)
+          resolve()
+        })
+      })
+      break
+    } catch (error) {
+      if (
+        index === ports.length - 1 ||
+        !(error instanceof Error && 'code' in error && error.code === 'EADDRINUSE')
+      ) {
+        throw error
+      }
+    }
+  }
 
   const address = server.address() as AddressInfo
   const baseUrl = `http://127.0.0.1:${address.port}`
