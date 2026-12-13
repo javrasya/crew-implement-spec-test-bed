@@ -21,7 +21,8 @@ function postEvent(url: string, body: unknown) {
 
 test('creates and retrieves an Event with a trimmed title and empty Capacity counts', async (t) => {
   const url = await startEvents(t)
-  const created = await postEvent(url, { ...validEvent, title: '  Board game night\t' })
+  const payload = JSON.stringify({ ...validEvent, title: '  Board game night\t' })
+  const created = await postRaw(url, ` \t${payload}\r\n`)
   assert.equal(created.status, 201)
   const body = await created.json()
   assert.equal(typeof body.id, 'string')
@@ -107,7 +108,18 @@ async function assertValidationFailure(
 
 test('rejects empty, malformed, and non-object JSON as invalid_json', async (t) => {
   const url = await startEvents(t)
-  for (const body of [undefined, '  \n', '{', 'null', '[]', '"event"', '42', 'true']) {
+  const nonJsonWhitespace = `\u00a0${JSON.stringify(validEvent)}\u00a0`
+  for (const body of [
+    undefined,
+    '  \n',
+    '{',
+    'null',
+    '[]',
+    '"event"',
+    '42',
+    'true',
+    nonJsonWhitespace,
+  ]) {
     const res = await postRaw(url, body)
     assert.equal(res.status, 400, JSON.stringify(body))
     const { error } = await res.json()

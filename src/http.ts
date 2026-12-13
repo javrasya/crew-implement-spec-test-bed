@@ -49,8 +49,8 @@ export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   for await (const chunk of req) {
     chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (raw.length === 0) {
+  const raw = Buffer.concat(chunks).toString('utf8')
+  if (/^[ \t\r\n]*$/.test(raw)) {
     throw new InvalidJsonError('Request body is empty')
   }
   try {
