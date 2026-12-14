@@ -61,6 +61,49 @@ async function assertError(
   assert.equal(error.field, field, label)
 }
 
+test('lists empty RSVP groups for an Event without RSVPs', async (t) => {
+  const event = await createEvent(await startEvents(t))
+  const res = await fetch(event.rsvpsUrl)
+  assert.equal(res.status, 200)
+  assert.deepEqual(await res.json(), { confirmed: [], waitlist: [] })
+})
+
+test('lists Confirmed RSVPs in creation order for the requested Event only', async (t) => {
+  const eventsUrl = await startEvents(t)
+  const event = await createEvent(eventsUrl)
+  const otherEvent = await createEvent(eventsUrl)
+  const first = await postJson(event.rsvpsUrl, { name: 'Zoe', email: 'zoe@example.com' })
+  assert.equal(first.status, 201)
+  const { id: firstId } = await first.json()
+  const second = await postJson(event.rsvpsUrl, attendee)
+  assert.equal(second.status, 201)
+  const { id: secondId } = await second.json()
+  const other = await postJson(otherEvent.rsvpsUrl, { name: 'Grace', email: 'grace@example.com' })
+  assert.equal(other.status, 201)
+  await other.json()
+
+  const res = await fetch(event.rsvpsUrl)
+  assert.equal(res.status, 200)
+  assert.deepEqual(await res.json(), {
+    confirmed: [
+      {
+        id: firstId,
+        eventId: event.id,
+        name: 'Zoe',
+        email: 'zoe@example.com',
+        status: 'confirmed',
+      },
+      { id: secondId, eventId: event.id, ...attendee, status: 'confirmed' },
+    ],
+    waitlist: [],
+  })
+})
+
+test('returns not_found when listing RSVPs for an unknown Event', async (t) => {
+  const eventsUrl = await startEvents(t)
+  await assertError(await fetch(`${eventsUrl}/missing/rsvps`), 404, 'not_found')
+})
+
 test('creates normalized Confirmed RSVPs and updates Event counts after each RSVP', async (t) => {
   const event = await createEvent(await startEvents(t))
   const first = await postJson(event.rsvpsUrl, { name: '  A\t', email: ' Ada+Games@Example.COM ' })

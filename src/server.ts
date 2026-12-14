@@ -77,6 +77,17 @@ async function handleRequest(
     return
   }
 
+  const rsvpListRoute = method === 'GET' && /^\/events\/([^/]+)\/rsvps$/u.exec(url.pathname)
+  if (rsvpListRoute) {
+    const rsvps = events.listRsvps(rsvpListRoute[1])
+    if (rsvps) {
+      sendJson(res, 200, rsvps)
+    } else {
+      sendError(res, 404, 'not_found', 'Event not found')
+    }
+    return
+  }
+
   const eventRoute = method === 'GET' && /^\/events\/([^/]+)$/u.exec(url.pathname)
   if (eventRoute) {
     const event = events.get(eventRoute[1])
