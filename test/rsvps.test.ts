@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict'
+import test, { type TestContext } from 'node:test'
+import { startTestServer } from './helpers.ts'
+
+const startsAt = '2032-02-29T00:15:00+05:30'
+const fixedNow = () => Date.UTC(2032, 1, 28, 18)
+const attendee = { name: 'Ada', email: 'ada@example.com' }
+
+async function startEvents(t: TestContext, now = fixedNow) {
+  const server = await startTestServer({ now })
+  t.after(() => server.close())
+  return `${server.baseUrl}/events`
+}
+
+function postRaw(url: string, body?: string) {
+  return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+}
+
+function postJson(url: string, body: unknown) {
+  return postRaw(url, JSON.stringify(body))
+}
+
+async function createEvent(eventsUrl: string, capacity = 2) {
+  const res = await postJson(eventsUrl, { title: 'Board game night', capacity, startsAt })
+  assert.equal(res.status, 201)
+  const { id } = await res.json()
+  assert.equal(typeof id, 'string')
+  const url = `${eventsUrl}/${id}`
+  return { id, url, rsvpsUrl: `${url}/rsvps` }
+}
+
+async function assertCounts(url: string, confirmedCount: number, spotsLeft: number) {
+  const res = await fetch(url)
+  assert.equal(res.status, 200)
+  const details = await res.json()
+  assert.deepEqual(
+    {
+      confirmedCount: details.confirmedCount,
+      spotsLeft: details.spotsLeft,
+      waitlistCount: details.waitlistCount,
+    },
+    { confirmedCount, spotsLeft, waitlistCount: 0 },
+  )
+}
+
+async function assertError(
+  res: Response,
+  status: number,
+  code: string,
+  field?: string,
+  label?: string,
+) {
+  assert.equal(res.status, status, label)
+  const { error } = await res.json()
+  assert.equal(error.code, code, label)
+  assert.equal(error.field, field, label)
+}
+
+test('creates normalized Confirmed RSVPs and updates Event counts after each RSVP', async (t) => {
+  const event = await createEvent(await startEvents(t))
+  const first = await postJson(event.rsvpsUrl, { name: '  A\t', email: ' Ada+Games@Example.COM ' })
+  assert.equal(first.status, 201)
+  const one = await first.json()
+  assert.equal(typeof one.id, 'string')
+  assert.notEqual(one.id, '')
+  assert.deepEqual(one, {
+    id: one.id,
+    eventId: event.id,
+    name: 'A',
+    email: 'ada+games@example.com',
+    status: 'confirmed',
+  })
+  await assertCounts(event.url, 1, 1)
+
+  const maxName = 'x'.repeat(80)
+  const second = await postJson(event.rsvpsUrl, {
+    name: ` ${maxName} `,
+    email: 'grace@example.com',
+  })
+  assert.equal(second.status, 201)
+  const two = await second.json()
+  assert.equal(typeof two.id, 'string')
+  assert.notEqual(two.id, '')
+  assert.notEqual(two.id, one.id)
+  assert.deepEqual(two, {
+    id: two.id,
+    eventId: event.id,
+    name: maxName,
+    email: 'grace@example.com',
+    status: 'confirmed',
+  })
+  await assertCounts(event.url, 2, 0)
+})
+
+test('rejects missing, non-string, and out-of-range trimmed RSVP names', async (t) => {
+  const event = await createEvent(await startEvents(t))
+  for (const name of [undefined, 123, '  \t', ` ${'x'.repeat(81)} `]) {
+    const res = await postJson(event.rsvpsUrl, { ...attendee, name })
+    await assertError(res, 400, 'validation_failed', 'name', JSON.stringify(name))
+  }
+  await assertCounts(event.url, 0, 2)
+})
+
+test('rejects missing, non-string, and malformed RSVP emails', async (t) => {
+  const event = await createEvent(await startEvents(t))
+  for (const email of [
+    undefined,
+    123,
+    ' ',
+    'ada.example.com',
+    '@example.com',
+    'ada@',
+    'ada@example',
+    'ada@exa mple.com',
+    'ada@@example.com',
+    'ada..x@example.com',
+    'ada@example..com',
+  ]) {
+    const res = await postJson(event.rsvpsUrl, { ...attendee, email })
+    await assertError(res, 400, 'validation_failed', 'email', JSON.stringify(email))
+  }
+  await assertCounts(event.url, 0, 2)
+})
+
+test('rejects empty, malformed, and non-object RSVP JSON bodies', async (t) => {
+  const event = await createEvent(await startEvents(t))
+  for (const body of [undefined, ' \r\n', '{', 'null', '[]', '"ada"', '42', 'true']) {
+    const res = await postRaw(event.rsvpsUrl, body)
+    await assertError(res, 400, 'invalid_json', undefined, JSON.stringify(body))
+  }
+  await assertCounts(event.url, 0, 2)
+})
+
+test('returns not_found when submitting an RSVP for an unknown Event', async (t) => {
+  const eventsUrl = await startEvents(t)
+  await assertError(await postJson(`${eventsUrl}/missing/rsvps`, attendee), 404, 'not_found')
+})
+
+test('rejects an active duplicate email only on the same Event', async (t) => {
+  const eventsUrl = await startEvents(t)
+  const first = await createEvent(eventsUrl)
+  const second = await createEvent(eventsUrl)
+  const created = await postJson(first.rsvpsUrl, attendee)
+  assert.equal(created.status, 201)
+  await created.json()
+
+  const duplicate = { name: 'Different name', email: ' ADA@EXAMPLE.Com\t' }
+  await assertError(await postJson(first.rsvpsUrl, duplicate), 409, 'conflict')
+  await assertCounts(first.url, 1, 1)
+
+  const otherEvent = await postJson(second.rsvpsUrl, duplicate)
+  assert.equal(otherEvent.status, 201)
+  const body = await otherEvent.json()
+  assert.equal(body.eventId, second.id)
+  assert.equal(body.email, attendee.email)
+  await assertCounts(second.url, 1, 1)
+})
+
+test('accepts an RSVP just before the Event starts and rejects one at or after start', async (t) => {
+  const start = Date.UTC(2032, 1, 28, 18, 45)
+  let now = start - 1
+  const event = await createEvent(await startEvents(t, () => now))
+  const before = await postJson(event.rsvpsUrl, attendee)
+  assert.equal(before.status, 201)
+  await before.json()
+
+  const other = { name: 'Grace', email: 'grace@example.com' }
+  now = start
+  await assertError(await postJson(event.rsvpsUrl, other), 409, 'conflict')
+  now = start + 1
+  await assertError(await postJson(event.rsvpsUrl, other), 409, 'conflict')
+  await assertCounts(event.url, 1, 1)
+})
+
+test('confirms only one RSVP when concurrent submissions compete for the last spot', async (t) => {
+  const event = await createEvent(await startEvents(t), 1)
+  const responses = await Promise.all([
+    postJson(event.rsvpsUrl, attendee),
+    postJson(event.rsvpsUrl, { name: 'Grace', email: 'grace@example.com' }),
+  ])
+  const [accepted, rejected] = responses.sort((a, b) => a.status - b.status)
+  assert.equal(accepted.status, 201)
+  assert.equal((await accepted.json()).status, 'confirmed')
+  await assertError(rejected, 409, 'conflict')
+  await assertCounts(event.url, 1, 0)
+})
