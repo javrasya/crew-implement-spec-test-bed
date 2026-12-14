@@ -353,6 +353,105 @@ test('preserves RSVP validation, not-found, and start-time guards at capacity', 
   await assertCounts(event.url, 1, 0)
 })
 
+async function registerNamedAttendee(event: Awaited<ReturnType<typeof createEvent>>, name: string) {
+  const email = `${name.toLowerCase()}@example.com`
+  const res = await postJson(event.rsvpsUrl, { name, email })
+  assert.equal(res.status, 201)
+  const { id } = await res.json()
+  assert.equal(typeof id, 'string')
+  return { id, eventId: event.id, name, email }
+}
+
+type ListedAttendee = Awaited<ReturnType<typeof registerNamedAttendee>>
+
+async function assertRsvpList(
+  url: string,
+  confirmed: ListedAttendee[],
+  waitlist: ListedAttendee[],
+) {
+  const res = await fetch(url)
+  assert.equal(res.status, 200)
+  assert.deepEqual(await res.json(), {
+    confirmed: confirmed.map((rsvp) => ({ ...rsvp, status: 'confirmed' })),
+    waitlist: waitlist.map((rsvp, index) => ({
+      ...rsvp,
+      status: 'waitlisted',
+      position: index + 1,
+    })),
+  })
+}
+
+async function assertCancelled(url: string, id: string) {
+  const res = await cancelRsvp(url, id)
+  assert.equal(res.status, 204)
+  assert.equal(await res.text(), '')
+}
+
+test('promotes in FIFO order and opens a spot only after the Waitlist empties', async (t) => {
+  const event = await createEvent(await startEvents(t), 2)
+  const first = await registerNamedAttendee(event, 'Zoe')
+  const second = await registerNamedAttendee(event, 'Yasmin')
+  const third = await registerNamedAttendee(event, 'Uma')
+  const fourth = await registerNamedAttendee(event, 'Grace')
+  const fifth = await registerNamedAttendee(event, 'Ada')
+  await assertRsvpList(event.rsvpsUrl, [first, second], [third, fourth, fifth])
+  await assertCounts(event.url, 2, 0, 3)
+
+  await assertCancelled(event.rsvpsUrl, first.id)
+  await assertRsvpList(event.rsvpsUrl, [second, third], [fourth, fifth])
+  await assertCounts(event.url, 2, 0, 2)
+
+  await assertCancelled(event.rsvpsUrl, second.id)
+  await assertRsvpList(event.rsvpsUrl, [third, fourth], [fifth])
+  await assertCounts(event.url, 2, 0, 1)
+
+  await assertCancelled(event.rsvpsUrl, third.id)
+  await assertRsvpList(event.rsvpsUrl, [fourth, fifth], [])
+  await assertCounts(event.url, 2, 0, 0)
+
+  await assertCancelled(event.rsvpsUrl, fourth.id)
+  await assertRsvpList(event.rsvpsUrl, [fifth], [])
+  await assertCounts(event.url, 1, 1, 0)
+})
+
+test('cancels a middle Waitlisted RSVP without promotion and lets its email rejoin at the tail', async (t) => {
+  const event = await createEvent(await startEvents(t), 1)
+  const confirmed = await registerNamedAttendee(event, 'Zoe')
+  const head = await registerNamedAttendee(event, 'Uma')
+  const middle = await registerNamedAttendee(event, 'Grace')
+  const tail = await registerNamedAttendee(event, 'Ada')
+  await assertRsvpList(event.rsvpsUrl, [confirmed], [head, middle, tail])
+  await assertCounts(event.url, 1, 0, 3)
+
+  await assertCancelled(event.rsvpsUrl, middle.id)
+  await assertRsvpList(event.rsvpsUrl, [confirmed], [head, tail])
+  await assertCounts(event.url, 1, 0, 2)
+
+  const res = await postJson(event.rsvpsUrl, { name: middle.name, email: ' GRACE@EXAMPLE.Com ' })
+  assert.equal(res.status, 201)
+  const rejoined = await res.json()
+  assert.equal(typeof rejoined.id, 'string')
+  assert.notEqual(rejoined.id, middle.id)
+  const replacement = { ...middle, id: rejoined.id }
+  assert.deepEqual(rejoined, { ...replacement, status: 'waitlisted', position: 3 })
+  await assertRsvpList(event.rsvpsUrl, [confirmed], [head, tail, replacement])
+  await assertCounts(event.url, 1, 0, 3)
+})
+
+test('rejects cancelling a Waitlisted RSVP at Event start without changing the queue', async (t) => {
+  const start = Date.parse(startsAt)
+  let now = start - 1
+  const event = await createEvent(await startEvents(t, () => now), 1)
+  const confirmed = await registerNamedAttendee(event, 'Zoe')
+  const head = await registerNamedAttendee(event, 'Grace')
+  const tail = await registerNamedAttendee(event, 'Ada')
+
+  now = start
+  await assertError(await cancelRsvp(event.rsvpsUrl, head.id), 409, 'conflict')
+  await assertRsvpList(event.rsvpsUrl, [confirmed], [head, tail])
+  await assertCounts(event.url, 1, 0, 2)
+})
+
 test('confirms one RSVP and queues the other when they compete for the last spot', async (t) => {
   const event = await createEvent(await startEvents(t), 1)
   const responses = await Promise.all([
