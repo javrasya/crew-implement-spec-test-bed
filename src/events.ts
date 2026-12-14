@@ -122,6 +122,19 @@ export function createEventStore() {
       const event = events.get(id)
       return event && eventDetails(event)
     },
+    listRsvps(eventId: string) {
+      const event = events.get(eventId)
+      if (!event) return undefined
+      return {
+        confirmed: event.confirmed.map((rsvp) => ({ ...rsvp, eventId, status: 'confirmed' })),
+        waitlist: event.waitlist.map((rsvp, index) => ({
+          ...rsvp,
+          eventId,
+          status: 'waitlisted',
+          position: index + 1,
+        })),
+      }
+    },
     register(eventId: string, body: Record<string, unknown>, now: number) {
       const event = events.get(eventId)
       if (!event) return undefined
