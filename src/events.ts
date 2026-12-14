@@ -133,10 +133,11 @@ export function createEventStore() {
       if (event.confirmed.some(matchesEmail) || event.waitlist.some(matchesEmail)) {
         throw new RsvpConflictError('Email already has an active RSVP for this Event')
       }
-      if (event.confirmed.length >= event.capacity) {
-        throw new RsvpConflictError('Event has no spots left')
-      }
       const rsvp = { id: randomUUID(), ...attendee }
+      if (event.confirmed.length >= event.capacity) {
+        const position = event.waitlist.push(rsvp)
+        return { ...rsvp, eventId, status: 'waitlisted' as const, position }
+      }
       event.confirmed.push(rsvp)
       return { ...rsvp, eventId, status: 'confirmed' as const }
     },
