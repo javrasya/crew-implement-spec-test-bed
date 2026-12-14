@@ -15,6 +15,17 @@ interface Rsvp extends RsvpFields {
   id: string
 }
 
+interface ConfirmedRsvp extends Rsvp {
+  eventId: string
+  status: 'confirmed'
+}
+
+interface WaitlistedRsvp extends Rsvp {
+  eventId: string
+  status: 'waitlisted'
+  position: number
+}
+
 interface Event extends EventFields {
   id: string
   confirmed: Rsvp[]
@@ -50,8 +61,11 @@ function isFutureDateTime(value: unknown, now: number): value is string {
   // Date.parse can roll invalid calendar dates into the next month.
   if (month < 1 || month > 12 || day < 1 || day > monthLengths[month - 1]) return false
   if (hour === '24' && /[1-9]/u.test(fraction)) return false
-  const instant = Date.parse(value)
-  return instant > now || (instant === now && /[1-9]/u.test(fraction.slice(3)))
+  return startsAfter(value, now)
+}
+
+function startsAfter(startsAt: string, now: number): boolean {
+  return Date.parse(startsAt) > now
 }
 
 function validateEvent(body: Record<string, unknown>, now: number): EventFields {
@@ -77,8 +91,9 @@ function validateEvent(body: Record<string, unknown>, now: number): EventFields 
   return { title, capacity, startsAt }
 }
 
+// Quoted local parts allow visible ASCII, with quotes and backslashes escaped.
 const emailAddress =
-  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u
+  /^(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*|"(?:[\x21\x23-\x5b\x5d-\x7e]|\\[!-~])+")@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u
 
 function validateRsvp(body: Record<string, unknown>): RsvpFields {
   const name = typeof body.name === 'string' ? body.name.trim() : ''
@@ -105,6 +120,14 @@ function eventDetails(event: Event) {
   }
 }
 
+function confirmedRsvp(rsvp: Rsvp, eventId: string): ConfirmedRsvp {
+  return { ...rsvp, eventId, status: 'confirmed' }
+}
+
+function waitlistedRsvp(rsvp: Rsvp, eventId: string, queueIndex: number): WaitlistedRsvp {
+  return { ...rsvp, eventId, status: 'waitlisted', position: queueIndex + 1 }
+}
+
 export function createEventStore() {
   const events = new Map<string, Event>()
   return {
@@ -126,20 +149,15 @@ export function createEventStore() {
       const event = events.get(eventId)
       if (!event) return undefined
       return {
-        confirmed: event.confirmed.map((rsvp) => ({ ...rsvp, eventId, status: 'confirmed' })),
-        waitlist: event.waitlist.map((rsvp, index) => ({
-          ...rsvp,
-          eventId,
-          status: 'waitlisted',
-          position: index + 1,
-        })),
+        confirmed: event.confirmed.map((rsvp) => confirmedRsvp(rsvp, eventId)),
+        waitlist: event.waitlist.map((rsvp, index) => waitlistedRsvp(rsvp, eventId, index)),
       }
     },
-    register(eventId: string, body: Record<string, unknown>, now: number) {
+    submitRsvp(eventId: string, body: Record<string, unknown>, now: number) {
       const event = events.get(eventId)
       if (!event) return undefined
       const attendee = validateRsvp(body)
-      if (now >= Date.parse(event.startsAt)) {
+      if (!startsAfter(event.startsAt, now)) {
         throw new RsvpConflictError('Event has already started')
       }
       const matchesEmail = (rsvp: Rsvp) => rsvp.email === attendee.email
@@ -148,11 +166,12 @@ export function createEventStore() {
       }
       const rsvp = { id: randomUUID(), ...attendee }
       if (event.confirmed.length >= event.capacity) {
-        const position = event.waitlist.push(rsvp)
-        return { ...rsvp, eventId, status: 'waitlisted' as const, position }
+        const queueIndex = event.waitlist.length
+        event.waitlist.push(rsvp)
+        return waitlistedRsvp(rsvp, eventId, queueIndex)
       }
       event.confirmed.push(rsvp)
-      return { ...rsvp, eventId, status: 'confirmed' as const }
+      return confirmedRsvp(rsvp, eventId)
     },
     cancelRsvp(eventId: string, rsvpId: string, now: number): boolean {
       const event = events.get(eventId)
@@ -161,7 +180,7 @@ export function createEventStore() {
       const confirmedIndex = event.confirmed.findIndex(matchesId)
       const waitlistIndex = confirmedIndex === -1 ? event.waitlist.findIndex(matchesId) : -1
       if (confirmedIndex === -1 && waitlistIndex === -1) return false
-      if (now >= Date.parse(event.startsAt)) {
+      if (!startsAfter(event.startsAt, now)) {
         throw new RsvpConflictError('Event has already started')
       }
       if (confirmedIndex !== -1) {

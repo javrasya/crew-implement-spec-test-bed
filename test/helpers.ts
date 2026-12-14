@@ -1,9 +1,24 @@
 import type { AddressInfo } from 'node:net'
+import type { TestContext } from 'node:test'
 import { type CreateServerOptions, createServer } from '../src/server.ts'
 
 export interface TestServer {
   baseUrl: string
   close: () => Promise<void>
+}
+
+export async function startEvents(t: TestContext, now: () => number): Promise<string> {
+  const server = await startTestServer({ now })
+  t.after(() => server.close())
+  return `${server.baseUrl}/events`
+}
+
+export function postRaw(url: string, body?: string) {
+  return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+}
+
+export function postJson(url: string, body: unknown) {
+  return postRaw(url, JSON.stringify(body))
 }
 
 export async function startTestServer(options: CreateServerOptions = {}): Promise<TestServer> {

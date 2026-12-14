@@ -1,22 +1,12 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
-import { startTestServer } from './helpers.ts'
+import { postJson as postEvent, postRaw, startEvents as startTestEvents } from './helpers.ts'
 
 const now = () => Date.UTC(2032, 1, 28, 19)
 const validEvent = { title: 'Board game night', capacity: 2, startsAt: '2032-02-29T00:15:00Z' }
 
-async function startEvents(t: TestContext) {
-  const server = await startTestServer({ now })
-  t.after(() => server.close())
-  return `${server.baseUrl}/events`
-}
-
-function postRaw(url: string, body?: string) {
-  return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
-}
-
-function postEvent(url: string, body: unknown) {
-  return postRaw(url, JSON.stringify(body))
+function startEvents(t: TestContext, clock = now) {
+  return startTestEvents(t, clock)
 }
 
 test('creates and retrieves an Event with a trimmed title and empty Capacity counts', async (t) => {
@@ -91,6 +81,12 @@ test('rejects invalid startsAt values and instants at or before the injected clo
   ]) {
     await assertValidationFailure(url, 'startsAt', startsAt)
   }
+})
+
+test('rejects Event creation at the parsed start millisecond even with finer precision', async (t) => {
+  const startsAt = '2032-02-29T00:15:00.0001Z'
+  const url = await startEvents(t, () => Date.parse(startsAt))
+  await assertValidationFailure(url, 'startsAt', startsAt)
 })
 
 async function assertValidationFailure(

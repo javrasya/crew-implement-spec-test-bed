@@ -54,16 +54,28 @@ async function handleRequest(
     return
   }
 
-  const rsvpRoute = method === 'POST' && /^\/events\/([^/]+)\/rsvps$/u.exec(url.pathname)
+  const rsvpRoute = /^\/events\/([^/]+)\/rsvps$/u.exec(url.pathname)
   if (rsvpRoute) {
-    const body = await readJsonObject(req)
-    const rsvp = events.register(rsvpRoute[1], body, now())
-    if (rsvp) {
-      sendJson(res, 201, rsvp)
-    } else {
-      sendError(res, 404, 'not_found', 'Event not found')
+    const eventId = rsvpRoute[1]
+    if (method === 'POST') {
+      const body = await readJsonObject(req)
+      const rsvp = events.submitRsvp(eventId, body, now())
+      if (rsvp) {
+        sendJson(res, 201, rsvp)
+      } else {
+        sendError(res, 404, 'not_found', 'Event not found')
+      }
+      return
     }
-    return
+    if (method === 'GET') {
+      const rsvps = events.listRsvps(eventId)
+      if (rsvps) {
+        sendJson(res, 200, rsvps)
+      } else {
+        sendError(res, 404, 'not_found', 'Event not found')
+      }
+      return
+    }
   }
 
   const cancelRoute =
@@ -73,17 +85,6 @@ async function handleRequest(
       sendNoContent(res)
     } else {
       sendError(res, 404, 'not_found', 'RSVP not found for this Event')
-    }
-    return
-  }
-
-  const rsvpListRoute = method === 'GET' && /^\/events\/([^/]+)\/rsvps$/u.exec(url.pathname)
-  if (rsvpListRoute) {
-    const rsvps = events.listRsvps(rsvpListRoute[1])
-    if (rsvps) {
-      sendJson(res, 200, rsvps)
-    } else {
-      sendError(res, 404, 'not_found', 'Event not found')
     }
     return
   }
