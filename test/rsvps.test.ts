@@ -29,7 +29,12 @@ async function createEvent(eventsUrl: string, capacity = 2) {
   return { id, url, rsvpsUrl: `${url}/rsvps` }
 }
 
-async function assertCounts(url: string, confirmedCount: number, spotsLeft: number) {
+async function assertCounts(
+  url: string,
+  confirmedCount: number,
+  spotsLeft: number,
+  waitlistCount = 0,
+) {
   const res = await fetch(url)
   assert.equal(res.status, 200)
   const details = await res.json()
@@ -39,7 +44,7 @@ async function assertCounts(url: string, confirmedCount: number, spotsLeft: numb
       spotsLeft: details.spotsLeft,
       waitlistCount: details.waitlistCount,
     },
-    { confirmedCount, spotsLeft, waitlistCount: 0 },
+    { confirmedCount, spotsLeft, waitlistCount },
   )
 }
 
@@ -233,15 +238,91 @@ test('rejects cancellation at and after Event start without removing the Confirm
   await assertCounts(event.url, 1, 0)
 })
 
-test('confirms only one RSVP when concurrent submissions compete for the last spot', async (t) => {
+test('enqueues overflow RSVPs in FIFO order and increases only the waitlist count', async (t) => {
+  const event = await createEvent(await startEvents(t), 1)
+  const confirmedId = await registerAttendee(event.rsvpsUrl)
+  await assertCounts(event.url, 1, 0)
+
+  const overflow = [
+    { name: '  Zora ', email: ' ZORA@EXAMPLE.Com ', position: 1 },
+    { name: 'Grace', email: 'grace@example.com', position: 2 },
+  ]
+  const ids = new Set([confirmedId])
+  for (const { name, email, position } of overflow) {
+    const res = await postJson(event.rsvpsUrl, { name, email })
+    assert.equal(res.status, 201)
+    const waitlisted = await res.json()
+    assert.equal(typeof waitlisted.id, 'string')
+    assert.notEqual(waitlisted.id, '')
+    assert.equal(ids.has(waitlisted.id), false)
+    ids.add(waitlisted.id)
+    assert.deepEqual(waitlisted, {
+      id: waitlisted.id,
+      eventId: event.id,
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      status: 'waitlisted',
+      position,
+    })
+    await assertCounts(event.url, 1, 0, position)
+  }
+})
+
+test('rejects case-insensitive duplicates of confirmed and waitlisted RSVPs at capacity', async (t) => {
+  const event = await createEvent(await startEvents(t), 1)
+  await registerAttendee(event.rsvpsUrl)
+  const overflow = await postJson(event.rsvpsUrl, { name: 'Grace', email: 'grace@example.com' })
+  assert.equal(overflow.status, 201)
+  assert.equal((await overflow.json()).status, 'waitlisted')
+
+  for (const email of ['ADA@EXAMPLE.Com', ' GRACE@EXAMPLE.Com ']) {
+    const duplicate = await postJson(event.rsvpsUrl, { name: 'Different name', email })
+    await assertError(duplicate, 409, 'conflict', undefined, email)
+    await assertCounts(event.url, 1, 0, 1)
+  }
+})
+
+test('preserves RSVP validation, not-found, and start-time guards at capacity', async (t) => {
+  const start = Date.UTC(2032, 1, 28, 18, 45)
+  let now = start - 1
+  const eventsUrl = await startEvents(t, () => now)
+  const event = await createEvent(eventsUrl, 1)
+  await registerAttendee(event.rsvpsUrl)
+  const other = { name: 'Grace', email: 'grace@example.com' }
+
+  await assertError(
+    await postJson(event.rsvpsUrl, { ...other, name: ' ' }),
+    400,
+    'validation_failed',
+    'name',
+  )
+  await assertError(
+    await postJson(event.rsvpsUrl, { ...other, email: 'invalid' }),
+    400,
+    'validation_failed',
+    'email',
+  )
+  await assertError(await postRaw(event.rsvpsUrl, '{'), 400, 'invalid_json')
+  await assertError(await postJson(`${eventsUrl}/missing/rsvps`, other), 404, 'not_found')
+
+  now = start
+  await assertError(await postJson(event.rsvpsUrl, other), 409, 'conflict')
+  await assertCounts(event.url, 1, 0)
+})
+
+test('confirms one RSVP and queues the other when they compete for the last spot', async (t) => {
   const event = await createEvent(await startEvents(t), 1)
   const responses = await Promise.all([
     postJson(event.rsvpsUrl, attendee),
     postJson(event.rsvpsUrl, { name: 'Grace', email: 'grace@example.com' }),
   ])
-  const [accepted, rejected] = responses.sort((a, b) => a.status - b.status)
-  assert.equal(accepted.status, 201)
-  assert.equal((await accepted.json()).status, 'confirmed')
-  await assertError(rejected, 409, 'conflict')
-  await assertCounts(event.url, 1, 0)
+  const rsvps = await Promise.all(
+    responses.map(async (res) => {
+      assert.equal(res.status, 201)
+      return res.json()
+    }),
+  )
+  assert.deepEqual(rsvps.map((rsvp) => rsvp.status).sort(), ['confirmed', 'waitlisted'])
+  assert.equal(rsvps.find((rsvp) => rsvp.status === 'waitlisted')?.position, 1)
+  await assertCounts(event.url, 1, 0, 1)
 })
