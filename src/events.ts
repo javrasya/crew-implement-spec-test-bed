@@ -140,5 +140,16 @@ export function createEventStore() {
       event.confirmed.push(rsvp)
       return { ...rsvp, eventId, status: 'confirmed' as const }
     },
+    cancelConfirmed(eventId: string, rsvpId: string, now: number): boolean {
+      const event = events.get(eventId)
+      if (!event) return false
+      const index = event.confirmed.findIndex((rsvp) => rsvp.id === rsvpId)
+      if (index === -1) return false
+      if (now >= Date.parse(event.startsAt)) {
+        throw new RsvpConflictError('Event has already started')
+      }
+      event.confirmed.splice(index, 1)
+      return true
+    },
   }
 }

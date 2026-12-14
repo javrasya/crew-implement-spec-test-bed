@@ -1,6 +1,6 @@
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createEventStore, RsvpConflictError, ValidationError } from './events.ts'
-import { InvalidJsonError, readJsonBody, sendError, sendJson } from './http.ts'
+import { InvalidJsonError, readJsonBody, sendError, sendJson, sendNoContent } from './http.ts'
 
 export interface CreateServerOptions {
   /** Clock function returning epoch milliseconds; defaults to Date.now. */
@@ -62,6 +62,17 @@ async function handleRequest(
       sendJson(res, 201, rsvp)
     } else {
       sendError(res, 404, 'not_found', 'Event not found')
+    }
+    return
+  }
+
+  const cancelRoute =
+    method === 'DELETE' && /^\/events\/([^/]+)\/rsvps\/([^/]+)$/u.exec(url.pathname)
+  if (cancelRoute) {
+    if (events.cancelConfirmed(cancelRoute[1], cancelRoute[2], now())) {
+      sendNoContent(res)
+    } else {
+      sendError(res, 404, 'not_found', 'Confirmed RSVP not found for this Event')
     }
     return
   }

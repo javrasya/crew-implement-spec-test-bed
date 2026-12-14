@@ -172,6 +172,67 @@ test('accepts an RSVP just before the Event starts and rejects one at or after s
   await assertCounts(event.url, 1, 1)
 })
 
+async function registerAttendee(rsvpsUrl: string): Promise<string> {
+  const res = await postJson(rsvpsUrl, attendee)
+  assert.equal(res.status, 201)
+  const { id, status } = await res.json()
+  assert.equal(typeof id, 'string')
+  assert.equal(status, 'confirmed')
+  return id
+}
+
+function cancelRsvp(rsvpsUrl: string, id: string) {
+  return fetch(`${rsvpsUrl}/${id}`, { method: 'DELETE' })
+}
+
+test('cancels a Confirmed RSVP with an empty 204, frees its spot, and allows re-registration', async (t) => {
+  const start = Date.parse(startsAt)
+  const event = await createEvent(await startEvents(t, () => start - 1), 1)
+  const id = await registerAttendee(event.rsvpsUrl)
+  await assertCounts(event.url, 1, 0)
+
+  const cancelled = await cancelRsvp(event.rsvpsUrl, id)
+  assert.equal(cancelled.status, 204)
+  assert.equal(await cancelled.text(), '')
+  await assertCounts(event.url, 0, 1)
+
+  assert.notEqual(await registerAttendee(event.rsvpsUrl), id)
+  await assertCounts(event.url, 1, 0)
+})
+
+test('returns not_found for unknown, cross-Event, and already-cancelled RSVP targets', async (t) => {
+  const eventsUrl = await startEvents(t)
+  const event = await createEvent(eventsUrl)
+  const otherEvent = await createEvent(eventsUrl)
+  const id = await registerAttendee(event.rsvpsUrl)
+
+  await assertError(await cancelRsvp(`${eventsUrl}/missing/rsvps`, id), 404, 'not_found')
+  await assertError(await cancelRsvp(event.rsvpsUrl, 'missing'), 404, 'not_found')
+  await assertError(await cancelRsvp(otherEvent.rsvpsUrl, id), 404, 'not_found')
+  await assertCounts(event.url, 1, 1)
+  await assertCounts(otherEvent.url, 0, 2)
+
+  const cancelled = await cancelRsvp(event.rsvpsUrl, id)
+  assert.equal(cancelled.status, 204)
+  await assertError(await cancelRsvp(event.rsvpsUrl, id), 404, 'not_found')
+  await assertCounts(event.url, 0, 2)
+})
+
+test('rejects cancellation at and after Event start without removing the Confirmed RSVP', async (t) => {
+  const start = Date.parse(startsAt)
+  let now = start - 1
+  const event = await createEvent(await startEvents(t, () => now), 1)
+  const id = await registerAttendee(event.rsvpsUrl)
+
+  now = start
+  await assertError(await cancelRsvp(event.rsvpsUrl, id), 409, 'conflict')
+  await assertCounts(event.url, 1, 0)
+
+  now = start + 1
+  await assertError(await cancelRsvp(event.rsvpsUrl, id), 409, 'conflict')
+  await assertCounts(event.url, 1, 0)
+})
+
 test('confirms only one RSVP when concurrent submissions compete for the last spot', async (t) => {
   const event = await createEvent(await startEvents(t), 1)
   const responses = await Promise.all([
