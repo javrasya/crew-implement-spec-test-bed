@@ -69,10 +69,10 @@ async function handleRequest(
   const cancelRoute =
     method === 'DELETE' && /^\/events\/([^/]+)\/rsvps\/([^/]+)$/u.exec(url.pathname)
   if (cancelRoute) {
-    if (events.cancelConfirmed(cancelRoute[1], cancelRoute[2], now())) {
+    if (events.cancelRsvp(cancelRoute[1], cancelRoute[2], now())) {
       sendNoContent(res)
     } else {
-      sendError(res, 404, 'not_found', 'Confirmed RSVP not found for this Event')
+      sendError(res, 404, 'not_found', 'RSVP not found for this Event')
     }
     return
   }
